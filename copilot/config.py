@@ -10,9 +10,11 @@ import os
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
-load_dotenv()
+# The project keeps its settings in .env, so they win over stale shell variables.
+load_dotenv(override=True)
 
 
 def store_today() -> str:
@@ -51,5 +53,17 @@ def get_model() -> BaseChatModel:
     )
 
 
+def _reply_text(message: AIMessage) -> str:
+    """Return only the text of a reply, without hidden model signatures."""
+    content = message.content
+    if isinstance(content, str):
+        return content
+    return "".join(
+        part.get("text", "")
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "text"
+    )
+
+
 if __name__ == "__main__":
-    print(get_model().invoke("Reply with just: OK").content)
+    print(_reply_text(get_model().invoke("Reply with just: OK")))
