@@ -416,6 +416,13 @@ def test_R11d_fresh_day_2_is_too_late(store: Store) -> None:
     assert result["amount"] == 0
 
 
+def test_store_default_today_comes_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Store default reads STORE_TODAY: 2026-12-22 makes QB-1003 day 8."""
+    monkeypatch.setenv("STORE_TODAY", "2026-12-22")
+
+    assert Store().check_refund("QB-1003", "E-401", "damaged")["eligible"] is False
+
+
 # R12: the amount
 
 
