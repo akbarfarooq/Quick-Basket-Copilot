@@ -29,4 +29,4 @@
 - [x] 23 (R16, R17, ~25 min): Build the category/priority checks and refused-ticket numbering | Files: copilot/store.py | Done when: task 22 tests pass
 - [x] 24 (R18, ~10 min): Write the 2 R18 tests | Files: tests/test_store.py | Done when: both tests run and fail
 - [x] 25 (R18, ~20 min): Make tickets, refunds and counters per store | Files: copilot/store.py | Done when: task 24 tests pass
-- [ ] Last (~10 min): run `uv run pytest`, set the spec status to Checked (Done after the merge) | Done when: all tests are green
+- [x] Last (~10 min): run `uv run pytest`, set the spec status to Checked (Done after the merge) | Done when: all tests are green

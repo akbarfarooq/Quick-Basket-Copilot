@@ -18,6 +18,6 @@
 (At least one example.)
 
 ## Self-review
-- [ ] I read every line in "Files changed"
-- [ ] spec.md, plan.md and tasks.md match the code
-- [ ] No API key, no .env file, no real customer data, no unmasked personal data in logs
+- [X] I read every line in "Files changed"
+- [X] spec.md, plan.md and tasks.md match the code
+- [X] No API key, no .env file, no real customer data, no unmasked personal data in logs
