@@ -106,6 +106,12 @@ def run_chat(
     return capsys.readouterr().out
 
 
+@pytest.fixture(autouse=True)
+def _logs_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test writes its log under tmp_path, never the app's logs folder."""
+    monkeypatch.chdir(tmp_path)
+
+
 class RecordingFake(FakeChatModel):
     """The fake model, also keeping the tools that were bound to it."""
 

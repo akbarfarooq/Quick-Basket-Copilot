@@ -211,6 +211,9 @@ def _instructions(store: Store) -> str:
         "- Reply in the customer's language: English, Urdu or Roman Urdu.\n"
         "- Talk only about QuickBasket.\n"
         "- Create a ticket when you cannot solve a problem.\n"
+        "- After staff approve a refund, it is paid: tell the customer it is done, "
+        "with the refund number and amount. Never say it is waiting for approval.\n"
+        "- After staff reject a refund, tell the customer politely that it cannot be paid.\n"
     )
 
 
