@@ -95,6 +95,7 @@ def run_chat(
     answers = iter(lines)
 
     def scripted_input(prompt: str = "") -> str:
+        print(prompt, end="")  # input() shows its prompt; the test should too
         try:
             return next(answers)
         except StopIteration:
@@ -135,7 +136,7 @@ class Recorder:
 def test_R24a_five_tools_inputs_and_descriptions() -> None:
     """R24-a: exactly 5 tools, exact inputs, a clear description each."""
     fake = RecordingFake(replies=["hi"])
-    build_agent(fake, make_store())
+    run(build_agent(fake, make_store()), "hello")
 
     assert TOOL_NAMES == [
         "get_order",
@@ -260,28 +261,51 @@ def test_R24i_unknown_order_is_ok_true(tmp_path: Path) -> None:
     assert events(log, "tool_call")[0]["ok"] is True
 
 
-def test_R24j_rejected_refund_logs_only_approval(tmp_path: Path) -> None:
+def test_R24j_rejected_refund_logs_only_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """R24-j: a rejection writes no tool_call, pays nothing and uses no number."""
-    log = tmp_path / "l.jsonl"
-    store = make_store()
     fake = make_fake(
         tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
         "I'm sorry, that refund cannot be paid.",
     )
-    agent = build_agent(fake, store, log_path=str(log))
-    run(agent, "refund it")
-    resume(agent, [{"type": "reject", "message": "the milk was not damaged"}])
-
-    assert store.list_refunds() == []
+    run_chat(
+        monkeypatch,
+        tmp_path,
+        capsys,
+        ["refund it", "r", "the milk was not damaged", "exit"],
+        fake,
+    )
+    log = tmp_path / "logs" / "copilot.jsonl"
     refund_calls = [line for line in events(log, "tool_call") if line.get("tool") == "issue_refund"]
     assert refund_calls == []
     assert len(events(log, "approval")) == 1
 
-    fake_next = make_fake(
-        tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
-        "Refund done.",
+    # The rejected line used no number: the next approved refund is RF-0001.
+    store = make_store()
+    agent_log = str(tmp_path / "agent.jsonl")
+    agent = build_agent(
+        make_fake(
+            tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
+            "I'm sorry, that refund cannot be paid.",
+        ),
+        store,
+        log_path=agent_log,
     )
-    next_agent = build_agent(fake_next, store, log_path=str(log))
+    run(agent, "refund it")
+    resume(agent, [{"type": "reject", "message": "the milk was not damaged"}])
+    assert store.list_refunds() == []
+
+    next_agent = build_agent(
+        make_fake(
+            tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
+            "Refund done.",
+        ),
+        store,
+        log_path=agent_log,
+    )
     run(next_agent, "refund it", name="chat-2")
     resume(next_agent, [{"type": "approve"}], name="chat-2")
     assert store.list_refunds()[0]["refund_id"] == "RF-0001"
@@ -611,23 +635,29 @@ def test_R29c_only_the_passed_model_and_no_shared_state() -> None:
 # L3: the events written by the agent
 
 
-def test_L3a_message_in_has_text_and_chars(tmp_path: Path) -> None:
+def test_L3a_message_in_has_text_and_chars(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L3-a: message_in has the masked text and the original length."""
-    log = tmp_path / "l.jsonl"
     original = "call me at 0300-1234567"
-    run(build_agent(make_fake("hi"), make_store(), log_path=str(log)), original)
-    line = events(log, "message_in")[0]
+    run_chat(monkeypatch, tmp_path, capsys, [original, "exit"], make_fake("hi"))
+    line = events(tmp_path / "logs" / "copilot.jsonl", "message_in")[0]
     assert line["level"] == "INFO"
     assert line["text"] == "call me at [PHONE]"
     assert line["chars"] == len(original)
 
 
-def test_L3b_message_out_has_text(tmp_path: Path) -> None:
+def test_L3b_message_out_has_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L3-b: message_out has the masked reply text."""
-    log = tmp_path / "l.jsonl"
     fake = make_fake("reach me at 0300-1234567")
-    run(build_agent(fake, make_store(), log_path=str(log)), "hello")
-    line = events(log, "message_out")[0]
+    run_chat(monkeypatch, tmp_path, capsys, ["hello", "exit"], fake)
+    line = events(tmp_path / "logs" / "copilot.jsonl", "message_out")[0]
     assert line["level"] == "INFO"
     assert line["text"] == "reach me at [PHONE]"
 
@@ -653,17 +683,18 @@ def test_L3d_tool_call_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert events(log, "error")[0]["where"] == "get_order"
 
 
-def test_L3e_approval_is_logged(tmp_path: Path) -> None:
+def test_L3e_approval_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L3-e: an approval line has tool, decision and reason."""
-    log = tmp_path / "l.jsonl"
     fake = make_fake(
         tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
         "done",
     )
-    agent = build_agent(fake, make_store(), log_path=str(log))
-    run(agent, "refund it")
-    resume(agent, [{"type": "approve"}])
-    line = events(log, "approval")[0]
+    run_chat(monkeypatch, tmp_path, capsys, ["refund it", "a", "exit"], fake)
+    line = events(tmp_path / "logs" / "copilot.jsonl", "approval")[0]
     assert line["level"] == "INFO"
     assert line["tool"] == "issue_refund"
     assert line["decision"] == "approve"
@@ -704,16 +735,18 @@ def test_L3j_levels_are_only_the_three(tmp_path: Path) -> None:
     assert {line["level"] for line in lines} <= {"INFO", "WARNING", "ERROR"}
 
 
-def test_L3k_one_message_in_and_out_across_approval(tmp_path: Path) -> None:
+def test_L3k_one_message_in_and_out_across_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L3-k: one message gives one message_in and one message_out, even with a pause."""
-    log = tmp_path / "l.jsonl"
     fake = make_fake(
         tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
         "done",
     )
-    agent = build_agent(fake, make_store(), log_path=str(log))
-    run(agent, "refund it")
-    resume(agent, [{"type": "approve"}])
+    run_chat(monkeypatch, tmp_path, capsys, ["refund it", "a", "exit"], fake)
+    log = tmp_path / "logs" / "copilot.jsonl"
 
     assert len(events(log, "message_in")) == 1
     assert len(events(log, "message_out")) == 1
@@ -763,33 +796,41 @@ def test_L5c_business_refusal_is_ok_true(tmp_path: Path) -> None:
 # L6: staff decisions
 
 
-def test_L6a_approve_logs_empty_reason(tmp_path: Path) -> None:
+def test_L6a_approve_logs_empty_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L6-a: an approval is logged with an empty reason."""
-    log = tmp_path / "l.jsonl"
     fake = make_fake(
         tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
         "done",
     )
-    agent = build_agent(fake, make_store(), log_path=str(log))
-    run(agent, "refund it")
-    resume(agent, [{"type": "approve"}])
-    line = events(log, "approval")[0]
+    run_chat(monkeypatch, tmp_path, capsys, ["refund it", "a", "exit"], fake)
+    line = events(tmp_path / "logs" / "copilot.jsonl", "approval")[0]
     assert line["tool"] == "issue_refund"
     assert line["decision"] == "approve"
     assert line["reason"] == ""
 
 
-def test_L6b_reject_logs_the_reason(tmp_path: Path) -> None:
+def test_L6b_reject_logs_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """L6-b: a rejection is logged with the staff's reason."""
-    log = tmp_path / "l.jsonl"
     fake = make_fake(
         tool_call("issue_refund", order_id="QB-1001", sku="F-102", reason="damaged"),
         "I'm sorry, that refund cannot be paid.",
     )
-    agent = build_agent(fake, make_store(), log_path=str(log))
-    run(agent, "refund it")
-    resume(agent, [{"type": "reject", "message": "the milk was not damaged"}])
-    line = events(log, "approval")[0]
+    run_chat(
+        monkeypatch,
+        tmp_path,
+        capsys,
+        ["refund it", "r", "the milk was not damaged", "exit"],
+        fake,
+    )
+    line = events(tmp_path / "logs" / "copilot.jsonl", "approval")[0]
     assert line["decision"] == "reject"
     assert line["reason"] == "the milk was not damaged"
 

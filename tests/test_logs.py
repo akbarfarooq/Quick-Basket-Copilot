@@ -154,7 +154,7 @@ def test_L7a_summary_counts_every_event(tmp_path: Path) -> None:
     log_event(path, "approval", tool="issue_refund", decision="approve", reason="")
     log_event(path, "approval", tool="issue_refund", decision="approve", reason="")
     log_event(path, "approval", tool="issue_refund", decision="reject", reason="no")
-    log_event(path, "error", where="cli", error="x")
+    log_event(path, "error", level="ERROR", where="cli", error="x")
     assert summarize_logs(path) == {
         "messages_in": 2,
         "messages_out": 2,
@@ -222,7 +222,7 @@ def test_L8a_logs_command_prints_the_summary(
     log_event(path, "message_out")
     log_event(path, "tool_call", tool="get_order", ok=False, ms=5)
     for _ in range(7):
-        log_event(path, "error", where="cli", error="x")
+        log_event(path, "error", level="ERROR", where="cli", error="x")
 
     cli.main(["logs"])
     out = capsys.readouterr().out.lower()
