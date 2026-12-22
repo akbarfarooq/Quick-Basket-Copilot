@@ -24,6 +24,33 @@ from copilot.store import Store
 
 LOG_PATH = "logs/copilot.jsonl"
 
+POLITE_STOP = (
+    "Sorry, I cannot continue with this request. "
+    "Please create a ticket and our staff will help you."
+)
+
+
+def _polite(reply: str) -> str:
+    """Turn a limit message into the polite stop sentence (G9)."""
+    lowered = reply.lower()
+    if "call limit" in lowered or "limit reached" in lowered or "limit exceeded" in lowered:
+        return POLITE_STOP
+    return reply
+
+
+def _final_reply(agent: Any, config: dict[str, Any], reply: str) -> str:
+    """The last reply in the chat, including blocked and limit messages."""
+    try:
+        messages = agent.get_state(config).values.get("messages", [])
+    except Exception:
+        return reply
+    for message in reversed(messages):
+        if isinstance(message, AIMessage):
+            text = _reply_text(message)
+            if text:
+                return text
+    return reply
+
 
 def _reply_text(message: AIMessage) -> str:
     """Only the text of a reply, without hidden model signatures."""
@@ -83,12 +110,12 @@ def _run_turn(agent: Any, text: str, thread_id: str, store: Store) -> str:
                 for message in update.get("messages", []):
                     if node == "tools" and isinstance(message, ToolMessage):
                         print(f"[tool] {message.name}")
-                    elif node == "model" and isinstance(message, AIMessage):
+                    elif isinstance(message, AIMessage):
                         text_part = _reply_text(message)
                         if text_part:
                             reply = text_part
         if interrupted is None:
-            return reply
+            return _polite(_final_reply(agent, config, reply))
 
         actions = interrupted[0].value["action_requests"]
         decisions = _ask_approval(actions, store)
