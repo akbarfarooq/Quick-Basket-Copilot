@@ -165,6 +165,7 @@ def run_chat(
 def _logs_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test works under tmp_path, never in the app's logs folder."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STORE_TODAY", TODAY)
 
 
 def _block(agent: Any, count: int, name: str = "chat-1") -> None:

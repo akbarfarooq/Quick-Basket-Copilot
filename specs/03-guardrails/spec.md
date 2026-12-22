@@ -1,7 +1,7 @@
 # Spec: Guardrails and evals
 
 - Feature: 03 Guardrails and evals (G1 to G12)
-- Status: Draft
+- Status: Checked
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
 
