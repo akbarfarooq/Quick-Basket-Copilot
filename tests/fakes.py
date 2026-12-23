@@ -6,12 +6,24 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
+from langchain_core.vectorstores import InMemoryVectorStore
 from pydantic import BaseModel, Field, PrivateAttr
+
+
+def fake_embeddings() -> DeterministicFakeEmbedding:
+    """Return offline fake embeddings of 64 numbers for tests (P4)."""
+    return DeterministicFakeEmbedding(size=64)
+
+
+def memory_vector_store() -> InMemoryVectorStore:
+    """Return an offline in-memory vector store for tests (P4)."""
+    return InMemoryVectorStore(embedding=fake_embeddings())
 
 
 def _as_message(reply: Any, index: int) -> AIMessage:

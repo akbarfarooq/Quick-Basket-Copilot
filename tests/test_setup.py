@@ -12,7 +12,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 
 from copilot import config
-from tests.fakes import FakeChatModel
+from pinecone import Pinecone
+from tests.fakes import FakeChatModel, fake_embeddings, memory_vector_store
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,3 +88,44 @@ def test_S4_get_model_raises_clearly_when_settings_missing(
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key-not-real")
     with pytest.raises(ValueError, match="MODEL"):
         config.get_model()
+
+
+def test_P3_get_embeddings_uses_embedding_dim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """get_embeddings builds the configured model with EMBEDDING_DIM numbers."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+
+    embeddings = config.get_embeddings()
+
+    assert embeddings.model == "gemini-embedding-001"
+    assert embeddings.output_dimensionality == 768
+
+
+def test_P3_get_vector_client_reads_pinecone_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_vector_client needs PINECONE_API_KEY and builds a Pinecone client."""
+    monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="PINECONE_API_KEY"):
+        config.get_vector_client()
+
+    monkeypatch.setenv("PINECONE_API_KEY", "test-key-not-real")
+    assert isinstance(config.get_vector_client(), Pinecone)
+
+
+def test_P4_fakes_embed_and_store_offline() -> None:
+    """The fake embeddings are repeatable and work with an in-memory vector store."""
+    embeddings = fake_embeddings()
+    first = embeddings.embed_query("Refund policy")
+    second = embeddings.embed_query("Refund policy")
+    other = embeddings.embed_query("Delivery times")
+
+    assert len(first) == 64
+    assert first == second
+    assert first != other
+
+    store = memory_vector_store()
+    store.add_texts(["Refund policy", "Delivery times"])
+    hits = store.similarity_search("Refund policy", k=1)
+    assert hits[0].page_content == "Refund policy"
