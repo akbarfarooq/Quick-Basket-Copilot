@@ -8,9 +8,9 @@
 Build Feature 5 in `copilot/customer_agent.py` and `copilot/api.py`, with exactly the names in TECH-REQUIREMENTS-PHASE-2 section 4. `customer_agent.py` holds the customer data, the login check, `CustomerContext`, the 8 tools and the agent; `api.py` holds the FastAPI app, the in-memory sessions and the endpoints. Build in dependency order: the API shell, customers and login, sessions and 401, the tools, the agent's instructions and memory, `chat_once`, the chat and tickets endpoints, CORS, error handling, then the Phase 2 log events. The customer ID is read only from `runtime.context` inside the tools, and the API passes it from the token's session. Tests come first for every slice and use `FakeChatModel`, a fake help search, an in-memory desk and FastAPI's `TestClient`; no test needs `.env`, Gemini or the network. `request_refund` has no staff approval in this assistant (X2); the refund rules stay in code (T8, Feature 6).
 
 Middleware order (outermost first), pinned by behaviour tests:
-- List order in `create_agent`: `_InputGuard` -> `_QuickBasketPII` -> `ModelCallLimitMiddleware(run_limit=8)` -> `ToolCallLimitMiddleware(tool_name="request_refund", thread_limit=2)` -> `_LeakCheck` -> `ToolErrorMiddleware`.
-- Before the model, the order reads left to right: input guard (Phase 1 G1 to G4) -> PII input (G7) -> model limit (G9) -> model.
-- After the model, LangChain runs the hooks in reverse: leak check (G6) -> refund limit (G17) -> PII output (G7) -> reply.
+- List order in `create_agent`: `_CustomerLog` -> `_InputGuard` -> `_QuickBasketPII` -> `ModelCallLimitMiddleware(run_limit=8)` -> `ToolCallLimitMiddleware(tool_name="request_refund", thread_limit=2)` -> `_LeakCheck` -> `ToolErrorMiddleware`.
+- Before the model, the order reads left to right: message log -> input guard (Phase 1 G1 to G4) -> PII input (G7) -> model limit (G9) -> model.
+- After the model, LangChain runs the hooks in reverse: leak check (G6) -> refund limit (G17) -> PII output (G7) -> input guard's after hooks -> message log -> reply.
 - Around the tools: `ToolErrorMiddleware` (A11) -> tool -> `tool_call` log.
 - Why: a blocked message never reaches the model; a leaking reply is replaced before it can be printed; every `request_refund` the model asks for is counted, paid or not (G17); a broken tool returns an apology instead of ending the run; nothing is printed before all output checks.
 - `HumanInTheLoopMiddleware` is **not** in this agent (X2). Reusing it would hang the web request.
@@ -20,15 +20,15 @@ Middleware order (outermost first), pinned by behaviour tests:
 |---|---|---|
 | copilot/customer_agent.py | new | `load_customers`, `check_login`, `CustomerContext`, the 8 tools, `CUSTOMER_TOOL_NAMES`, `build_customer_agent`, `chat_once` |
 | copilot/api.py | new | `create_app`: health, login, logout, chat, my tickets; session store; bearer check; CORS; the in-memory G15 and G16 counters |
-| copilot/agent.py | unchanged | its Phase 1 guard middleware (`_InputGuard`, `_LeakCheck`, `_QuickBasketPII`, `_BlockCounter`) and tool logging wrapper are reused by the customer agent |
+| copilot/agent.py | changed (small) | its Phase 1 guard middleware (`_InputGuard`, `_LeakCheck`, `_QuickBasketPII`, `_BlockCounter`) and tool logging wrapper are reused by the customer agent; the guard log lines gain `customer_id` only when a customer context exists, so Phase 1 lines are unchanged |
 | copilot/safety.py | unchanged | `check_input` and `mask_pii` are reused (G1 to G3, G7) |
 | copilot/logs.py | unchanged | already writes one JSON line, masks personal data and cuts text (L1 to L5) |
 | copilot/store.py | unchanged | the tools call `get_order`, `find_products`, `check_refund`, `issue_refund` and `create_ticket` |
 | copilot/knowledge.py | unchanged | `search_help` calls `HelpSearch.search` (Feature 4) |
 | copilot/config.py | unchanged | `get_model`, `get_embeddings` and `get_vector_client` already exist |
 | copilot/cli.py | unchanged in this feature | the `staff` commands belong to Feature 6 |
-| tests/test_api.py | new | one test per criterion for A1, A2, A8, A10 and the login log lines (18 tests) |
-| tests/test_customer_agent.py | new | one test per criterion for A3 to A7, A9, A11, A12-a/c/d/e (39 tests) |
+| tests/test_api.py | new | one test per criterion for A1, A2, A8, A10 and the API log lines (20 tests) |
+| tests/test_customer_agent.py | new | one test per criterion for A3 to A7, A9, A11 and the agent log lines (37 tests) |
 | tests/fakes.py | changed | adds `FakeHelpSearch` (fixed `HelpSearch` dicts, no network); reuses `FakeChatModel` and the in-memory vector store |
 
 ## 3. Data
@@ -145,12 +145,12 @@ POST /api/chat  {"chat_id": "chat-1", "message": "What is the delivery fee?"}
 | test_A12a_every_line_has_the_customer_id | A12-a | tests/test_customer_agent.py |
 | test_A12b_login_levels_and_ok | A12-b | tests/test_api.py |
 | test_A12c_phone_is_masked_in_logs | A12-c | tests/test_customer_agent.py |
-| test_A12d_new_events_and_levels | A12-d | tests/test_customer_agent.py |
-| test_A12e_no_token_or_key_is_logged | A12-e | tests/test_customer_agent.py |
+| test_A12d_new_events_and_levels | A12-d | tests/test_api.py |
+| test_A12e_no_token_or_key_is_logged | A12-e | tests/test_api.py |
 | test_A12f_failed_login_uses_the_normalized_id | A12-f | tests/test_api.py |
 | test_A12g_bad_id_logs_unknown | A12-g | tests/test_api.py |
 
-All 57 acceptance criteria have exactly one test. The 18 API tests use `TestClient(create_app(...fakes...))`; the 39 agent tests use `FakeChatModel`, `FakeHelpSearch`, `TicketDesk(":memory:")` and `Store` with `STORE_TODAY=2026-12-21`. Log files go to pytest's `tmp_path`.
+All 57 acceptance criteria have exactly one test. The 20 API tests use `TestClient(create_app(...fakes...))`; the 37 agent tests use `FakeChatModel`, `FakeHelpSearch`, `FakeDesk` and `Store` with `STORE_TODAY=2026-12-21`. Log files go to pytest's `tmp_path`.
 
 ## 7. Risks
 - The fake model cannot judge language or truthfulness. A5's tests check the required sentences in the instructions and the mechanics the fake can drive (tool result -> reply, page-title naming, not-found -> ticket offer), not the real model's wording. The evals in Feature 8 check the real model.

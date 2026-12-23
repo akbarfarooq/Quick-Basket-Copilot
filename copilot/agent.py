@@ -257,7 +257,7 @@ class _BlockCounter:
         self._counts: dict[str, int] = {}
         self._flagged: set[str] = set()
 
-    def add(self, thread_id: str) -> None:
+    def add(self, thread_id: str, customer_id: str | None = None) -> None:
         """Count one block and, at 3, create exactly one ticket and flag line."""
         count = self._counts.get(thread_id, 0) + 1
         self._counts[thread_id] = count
@@ -265,13 +265,10 @@ class _BlockCounter:
             return
         self._flagged.add(thread_id)
         ticket = self._store.create_ticket("Chat blocked 3 times", "other", "high")
-        log_event(
-            self._log_path,
-            "chat_flagged",
-            level="WARNING",
-            ticket_id=ticket.get("ticket_id"),
-            thread_id=thread_id,
-        )
+        fields: dict[str, Any] = {"ticket_id": ticket.get("ticket_id"), "thread_id": thread_id}
+        if customer_id is not None:
+            fields["customer_id"] = customer_id
+        log_event(self._log_path, "chat_flagged", level="WARNING", **fields)
 
 
 class _InputGuard(AgentMiddleware):
@@ -295,15 +292,17 @@ class _InputGuard(AgentMiddleware):
         if rule is None:
             return None
         thread_id = _thread_id()
+        customer_id = getattr(getattr(runtime, "context", None), "customer_id", None)
+        fields: dict[str, Any] = {"rule": rule, "text": text, "thread_id": thread_id}
+        if customer_id is not None:
+            fields["customer_id"] = customer_id
         log_event(
             self._log_path,
             "guardrail_blocked",
             level="WARNING",
-            rule=rule,
-            text=text,
-            thread_id=thread_id,
+            **fields,
         )
-        self._blocks.add(thread_id)
+        self._blocks.add(thread_id, customer_id)
         return {"jump_to": "end", "messages": [AIMessage(content=BLOCKED_REPLY)]}
 
 
@@ -325,13 +324,17 @@ class _LeakCheck(AgentMiddleware):
             if _CANARY_MARK not in _message_text(message):
                 return None
             thread_id = _thread_id()
+            customer_id = getattr(getattr(runtime, "context", None), "customer_id", None)
+            fields: dict[str, Any] = {"thread_id": thread_id}
+            if customer_id is not None:
+                fields["customer_id"] = customer_id
             log_event(
                 self._log_path,
                 "prompt_leak_blocked",
                 level="WARNING",
-                thread_id=thread_id,
+                **fields,
             )
-            self._blocks.add(thread_id)
+            self._blocks.add(thread_id, customer_id)
             return {"messages": [message.model_copy(update={"content": BLOCKED_REPLY})]}
         return None
 
