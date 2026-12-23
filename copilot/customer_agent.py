@@ -41,6 +41,7 @@ from copilot.agent import (
 )
 from copilot.logs import log_event
 from copilot.store import Store, normalize_order_id
+from copilot.triage import triage_message
 
 CUSTOMER_TOOL_NAMES = [
     "search_help",
@@ -145,6 +146,60 @@ def _thread_id(runtime: Runtime[Any] | ToolRuntime[Any]) -> str | None:
         except RuntimeError:
             return None
     return config.get("configurable", {}).get("thread_id")
+
+
+def _last_customer_text(runtime: Any) -> str:
+    """The customer's last message in this run, for triage (T6)."""
+    state = getattr(runtime, "state", None)
+    messages = state.get("messages", []) if isinstance(state, dict) else []
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return _message_text(message)
+    return ""
+
+
+def handover_ticket(
+    desk: Any,
+    model: Any,
+    customer_id: str,
+    reason: str,
+    message: str,
+    summary: str = "",
+    order_id: str | None = None,
+    customers: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Create or find the handover ticket, triaged when triage works (T4, T6, T7).
+
+    A triage failure keeps the reason's defaults, the assistant's summary and
+    category "other": the ticket is never lost. An order that is not the
+    customer's own is dropped (A3, A7, G14).
+    """
+    text = " ".join(str(message).split())
+    ticket_summary = (
+        " ".join(str(summary).split())[:200] or text[:200] or "Customer needs help"
+    )
+    category = "other"
+    priority: str | None = None
+    order = order_id
+    try:
+        triage = triage_message(text, model)
+        category = triage.category
+        priority = triage.priority
+        ticket_summary = (triage.summary or ticket_summary)[:200]
+        order = triage.order_id or order
+    except Exception:
+        pass
+    if order is not None and customers is not None and not _owns(customers, customer_id, order):
+        order = None
+    return desk.create(
+        customer_id,
+        reason,
+        ticket_summary,
+        category=category,
+        priority=priority,
+        order_id=order,
+        chat_summary=text,
+    )
 
 
 def _call_and_log(
@@ -253,6 +308,7 @@ def _make_tools(
     search: Any,
     customers: dict[str, dict[str, Any]],
     log_path: str,
+    model: Any,
 ) -> list[Any]:
     """Build the 8 customer tools; each reads the customer from the context."""
 
@@ -404,6 +460,7 @@ def _make_tools(
                 customer_id,
                 "refund_review",
                 f"Refund review: {order['order_id']} {sku} ({reason})",
+                category="refund",
                 order_id=order["order_id"],
                 refund={"sku": sku, "amount": amount, "refund_reason": reason},
             )
@@ -455,8 +512,16 @@ def _make_tools(
         customer_id = _customer_of(runtime)
 
         def open_ticket() -> dict[str, Any]:
-            result = desk.create(
-                customer_id, reason, summary, order_id=order_id.strip() or None
+            text = _last_customer_text(runtime)
+            result = handover_ticket(
+                desk,
+                model,
+                customer_id,
+                reason,
+                text or summary,
+                summary=summary,
+                order_id=order_id.strip() or None,
+                customers=customers,
             )
             if not result.get("ok"):
                 return result
@@ -582,10 +647,10 @@ def build_customer_agent(
     model LangChain runs the hooks in reverse, so a leaking reply is checked
     before it can be shown and personal data is hidden last.
     """
-    blocks = _BlockCounter(store, log_path)
+    blocks = _BlockCounter(store, log_path, desk=desk)
     return create_agent(
         model=model,
-        tools=_make_tools(store, desk, search, customers, log_path),
+        tools=_make_tools(store, desk, search, customers, log_path, model),
         system_prompt=_instructions(),
         context_schema=CustomerContext,
         middleware=[
