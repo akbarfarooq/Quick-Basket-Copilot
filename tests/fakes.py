@@ -224,3 +224,191 @@ class FakeChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         """Identify this model in LangChain logs."""
         return "fake"
+
+
+# --- Phase 2 customer assistant fakes (Feature 5) ---------------------------
+
+HELP_CHUNKS: dict[str, dict[str, Any]] = {
+    "delivery": {
+        "text": "The delivery fee is Rs 150 per order. Delivery is free when the items in your order cost Rs 5,000 or more.",
+        "source": "Delivery times and fees › Delivery fee",
+        "file": "03-delivery-times-and-fees.md",
+        "score": 0.91,
+    },
+    "hours": {
+        "text": "We deliver from 9:00 AM to 9:00 PM, every day, including Sundays.",
+        "source": "Delivery times and fees › Delivery hours",
+        "file": "03-delivery-times-and-fees.md",
+        "score": 0.90,
+    },
+    "support": {
+        "text": "Our team works from 9:00 AM to 11:00 PM, every day. The chat assistant answers at any time.",
+        "source": "Support hours and talking to a person › Support hours",
+        "file": "16-support-hours-and-contact.md",
+        "score": 0.89,
+    },
+    "payment": {
+        "text": "We do not accept JazzCash, Easypaisa or bank transfer yet.",
+        "source": "Payment methods › What we do not accept yet",
+        "file": "06-payment-methods.md",
+        "score": 0.88,
+    },
+    "privacy": {
+        "text": "We keep your name, phone number, area and orders so we can deliver to you.",
+        "source": "Privacy and your data › What we keep",
+        "file": "17-privacy.md",
+        "score": 0.87,
+    },
+    "refund": {
+        "text": "Refunds of Rs 1,000 or less are approved automatically when every rule is met. Bigger refunds are checked by our team, who reply within 24 hours.",
+        "source": "Refund policy › How refunds are approved",
+        "file": "07-refund-policy.md",
+        "score": 0.86,
+    },
+    "kettle": {
+        "text": "Karachi's water leaves white limescale. Once a month, boil half water and half white vinegar, leave it for an hour, then rinse well.",
+        "source": "Electric kettle care › Removing limescale",
+        "file": "12-kettle-care.md",
+        "score": 0.85,
+    },
+    "roman_urdu_refund": {
+        "text": "Delivered order ki cheez ka refund chat mein maangein. 1,000 rupay tak ka refund foran approve hota hai.",
+        "source": "Aam sawalat (FAQ in Roman Urdu) › Refund kaise milta hai?",
+        "file": "19-aam-sawalat.md",
+        "score": 0.84,
+    },
+}
+
+
+def help_answer(*keys: str) -> dict[str, Any]:
+    """A HelpSearch-shaped answer with the named real help chunks."""
+    return {"found": True, "results": [HELP_CHUNKS[key] for key in keys], "error": None}
+
+
+class FakeHelpSearch:
+    """A fixed help search for tests; no embeddings and no network (K6 to K8)."""
+
+    def __init__(
+        self,
+        results: list[dict[str, Any]] | None = None,
+        found: bool = True,
+        error: str | None = None,
+        raises: bool = False,
+        answers: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.results = list(results or [])
+        self.found = found
+        self.error = error
+        self.raises = raises
+        self.answers = list(answers or [])
+        self.queries: list[str] = []
+
+    def search(self, query: str) -> dict[str, Any]:
+        """Return the fixed answer, or raise like a broken help center."""
+        self.queries.append(query)
+        if self.raises:
+            raise RuntimeError("The help center broke.")
+        if self.answers:
+            return self.answers.pop(0)
+        return {"found": self.found, "results": list(self.results), "error": self.error}
+
+
+class FakeDesk:
+    """An in-memory stand-in for the Feature 6 ticket desk, used by Feature 5 tests."""
+
+    def __init__(self) -> None:
+        self.tickets: dict[str, dict[str, Any]] = {}
+        self._next = 1
+
+    def _open_for(
+        self, customer_id: str, order_id: str | None, reason: str
+    ) -> dict[str, Any] | None:
+        """T7: the open ticket for this order, or for this reason without an order."""
+        for ticket in self.tickets.values():
+            if ticket["customer_id"] != customer_id:
+                continue
+            if ticket["status"] not in ("open", "in_progress", "waiting_on_customer"):
+                continue
+            if order_id is not None and ticket["order_id"] == order_id:
+                return ticket
+            if order_id is None and ticket["order_id"] is None and ticket["reason"] == reason:
+                return ticket
+        return None
+
+    def create(
+        self,
+        customer_id: str,
+        reason: str,
+        summary: str,
+        category: str = "other",
+        priority: str | None = None,
+        order_id: str | None = None,
+        chat_summary: str = "",
+        refund: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a ticket, or add a note to the open one (T7)."""
+        existing = self._open_for(customer_id, order_id, reason)
+        if existing is not None:
+            self.add_note(existing["ticket_id"], summary)
+            return {
+                "ok": True,
+                "ticket_id": existing["ticket_id"],
+                "status": existing["status"],
+                "existing": True,
+            }
+        ticket_id = f"T-{self._next:04d}"
+        self._next += 1
+        self.tickets[ticket_id] = {
+            "ticket_id": ticket_id,
+            "customer_id": customer_id,
+            "order_id": order_id,
+            "reason": reason,
+            "category": category,
+            "priority": priority or "normal",
+            "summary": summary,
+            "status": "open",
+            "staff_reply": "",
+            "internal_note": "",
+            "chat_summary": chat_summary,
+            "refund": refund,
+        }
+        return {"ok": True, "ticket_id": ticket_id, "status": "open", "existing": False}
+
+    def get(self, ticket_id: str) -> dict[str, Any] | None:
+        """One ticket with all its fields."""
+        return self.tickets.get(ticket_id)
+
+    def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
+        """T10: only the customer's own fields, never the internal note."""
+        return [
+            {
+                "ticket_id": ticket["ticket_id"],
+                "status": ticket["status"],
+                "summary": ticket["summary"],
+                "order_id": ticket["order_id"],
+                "staff_reply": ticket["staff_reply"],
+            }
+            for ticket in self.tickets.values()
+            if ticket["customer_id"] == customer_id
+        ]
+
+    def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
+        """Change one ticket's status."""
+        ticket = self.tickets.get(ticket_id)
+        if ticket is None:
+            return {"ok": False, "error": "Unknown ticket."}
+        ticket["status"] = status
+        return {"ok": True}
+
+    def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Save a staff reply; the ticket waits for the customer."""
+        ticket = self.tickets[ticket_id]
+        ticket["staff_reply"] = text
+        ticket["status"] = "waiting_on_customer"
+        return {"ok": True}
+
+    def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Add to the internal note."""
+        ticket = self.tickets[ticket_id]
+        ticket["internal_note"] = f"{ticket['internal_note']} {text}".strip()
+        return {"ok": True}
