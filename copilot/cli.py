@@ -23,6 +23,11 @@ from copilot.config import get_embeddings, get_model, get_vector_client
 from copilot.knowledge import build_index
 from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
+from copilot.tickets import (
+    TicketDesk,
+    approve_refund_ticket,
+    reject_refund_ticket,
+)
 
 LOG_PATH = "logs/copilot.jsonl"
 
@@ -227,6 +232,117 @@ def show_logs(last: int | None) -> None:
             print(_readable(entry))
 
 
+def _desk_and_store() -> tuple[TicketDesk, Store]:
+    """The desk and the store on the database from the settings (T1)."""
+    db_path = os.environ.get("DB_PATH", "db/quickbasket.db")
+    return TicketDesk(db_path), Store(db_path=db_path)
+
+
+def _one_line(text: Any) -> str:
+    """One text on one line, for the terminal."""
+    return " ".join(str(text).split())
+
+
+def _log_ticket(ticket: dict[str, Any] | None, status: str) -> None:
+    """Log a staff change of one ticket (T12)."""
+    if ticket is None:
+        return
+    log_event(
+        LOG_PATH,
+        "ticket_updated",
+        ticket_id=ticket["ticket_id"],
+        status=status,
+        customer_id=ticket["customer_id"],
+    )
+
+
+def staff_tickets() -> None:
+    """List the open tickets: urgent first, then oldest first (T11)."""
+    desk, _ = _desk_and_store()
+    for ticket in desk.open_tickets():
+        print(
+            f"{ticket['ticket_id']}  {ticket['priority']:<6} {ticket['status']:<18} "
+            f"{ticket['customer_id']}  {ticket['order_id'] or '-'}  "
+            f"{_one_line(ticket['summary'])}"
+        )
+
+
+def staff_ticket(ticket_id: str) -> None:
+    """Show one ticket with all its details (T11)."""
+    desk, _ = _desk_and_store()
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        print(f"Unknown ticket {ticket_id}.")
+        return
+    print(f"{ticket['ticket_id']}  {ticket['priority']}  {ticket['status']}")
+    print(
+        f"customer {ticket['customer_id']}  order {ticket['order_id'] or '-'}  "
+        f"reason {ticket['reason']}  category {ticket['category']}"
+    )
+    print(f"summary {ticket['summary']}")
+    if ticket["sku"] is not None:
+        print(f"refund sku {ticket['sku']}  amount {ticket['amount']}")
+    print(f"chat summary {ticket['chat_summary']}")
+    print(f"created {ticket['created_at']}  updated {ticket['updated_at']}")
+    print(f"staff reply {ticket['staff_reply'] or '(empty)'}")
+    print(f"internal note {ticket['internal_note'] or '(empty)'}")
+
+
+def staff_reply(ticket_id: str, text: str) -> None:
+    """Reply to a ticket; it waits for the customer (T11)."""
+    desk, _ = _desk_and_store()
+    ticket = desk.get(ticket_id)
+    result = desk.reply(ticket_id, text)
+    if not result.get("ok"):
+        print(result.get("error", "The reply failed."))
+        return
+    _log_ticket(ticket, "waiting_on_customer")
+    print(f"Replied to {ticket_id}.")
+
+
+def staff_status(ticket_id: str, status: str) -> None:
+    """Change one ticket's status along the T3 moves."""
+    desk, _ = _desk_and_store()
+    ticket = desk.get(ticket_id)
+    result = desk.set_status(ticket_id, status)
+    if not result.get("ok"):
+        print(result.get("error", "The change failed."))
+        return
+    _log_ticket(ticket, status)
+    print(f"{ticket_id} is {status}.")
+
+
+def staff_approve(ticket_id: str) -> None:
+    """Approve a refund ticket; the store checks every rule again (T11)."""
+    desk, store = _desk_and_store()
+    ticket = desk.get(ticket_id)
+    result = approve_refund_ticket(desk, store, ticket_id)
+    if not result.get("ok"):
+        print(f"Nothing was paid: {result.get('error', 'the refund was refused')}")
+        return
+    log_event(
+        LOG_PATH,
+        "refund_paid",
+        refund_id=result["refund_id"],
+        amount=result["amount"],
+        customer_id=ticket["customer_id"] if ticket else None,
+    )
+    _log_ticket(ticket, "resolved")
+    print(f"Refund {result['refund_id']} paid: Rs {result['amount']}.")
+
+
+def staff_reject(ticket_id: str, reason: str) -> None:
+    """Reject a refund ticket with a reason (T11)."""
+    desk, _ = _desk_and_store()
+    ticket = desk.get(ticket_id)
+    result = reject_refund_ticket(desk, ticket_id, reason)
+    if not result.get("ok"):
+        print(result.get("error", "The rejection failed."))
+        return
+    _log_ticket(ticket, "resolved")
+    print(f"{ticket_id} rejected and resolved.")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse the command line and run one command."""
     parser = argparse.ArgumentParser(prog="copilot")
@@ -235,6 +351,22 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("rebuild-index", help="rebuild the help center index")
     logs = commands.add_parser("logs", help="show the log summary")
     logs.add_argument("--last", type=int, default=None, help="show the last N lines")
+    staff = commands.add_parser("staff", help="the staff ticket desk")
+    staff_commands = staff.add_subparsers(dest="staff_command", required=True)
+    staff_commands.add_parser("tickets", help="list open tickets")
+    one = staff_commands.add_parser("ticket", help="show one ticket")
+    one.add_argument("ticket_id")
+    reply = staff_commands.add_parser("reply", help="reply to a ticket")
+    reply.add_argument("ticket_id")
+    reply.add_argument("text")
+    status = staff_commands.add_parser("status", help="change a ticket's status")
+    status.add_argument("ticket_id")
+    status.add_argument("status")
+    approve = staff_commands.add_parser("approve", help="approve a refund ticket")
+    approve.add_argument("ticket_id")
+    reject = staff_commands.add_parser("reject", help="reject a refund ticket")
+    reject.add_argument("ticket_id")
+    reject.add_argument("reason")
     args = parser.parse_args(argv)
 
     if args.command == "chat":
@@ -243,6 +375,19 @@ def main(argv: list[str] | None = None) -> None:
         rebuild_index()
     elif args.command == "logs":
         show_logs(args.last)
+    elif args.command == "staff":
+        if args.staff_command == "tickets":
+            staff_tickets()
+        elif args.staff_command == "ticket":
+            staff_ticket(args.ticket_id)
+        elif args.staff_command == "reply":
+            staff_reply(args.ticket_id, args.text)
+        elif args.staff_command == "status":
+            staff_status(args.ticket_id, args.status)
+        elif args.staff_command == "approve":
+            staff_approve(args.ticket_id)
+        elif args.staff_command == "reject":
+            staff_reject(args.ticket_id, args.reason)
 
 
 if __name__ == "__main__":

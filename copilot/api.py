@@ -24,10 +24,12 @@ from copilot.customer_agent import (
     build_customer_agent,
     chat_once,
     check_login,
+    handover_ticket,
     load_customers,
 )
 from copilot.logs import log_event
 from copilot.store import Store
+from copilot.tickets import detect_handover
 
 WRONG_LOGIN = "Wrong customer ID or digits."
 NOT_LOGGED_IN = "Please log in first."
@@ -78,13 +80,9 @@ def _default_search() -> Any:
 
 
 def _default_desk() -> Any:
-    """The ticket desk from Feature 6, when it exists."""
-    try:
-        from copilot.tickets import TicketDesk
-    except ImportError as error:
-        raise RuntimeError(
-            "The ticket desk (Feature 6) is not built yet. Pass desk=... to create_app."
-        ) from error
+    """The real ticket desk, saved in the database from the settings (T1)."""
+    from copilot.tickets import TicketDesk
+
     return TicketDesk(os.environ.get("DB_PATH", ":memory:"))
 
 
@@ -104,7 +102,7 @@ def create_app(
 
         model = get_model()
     if store is None:
-        store = Store()
+        store = Store(db_path=os.environ.get("DB_PATH", "").strip() or None)
     if customers is None:
         customers = load_customers()
     if search is None:
@@ -234,9 +232,31 @@ def create_app(
 
     @app.post("/api/chat")
     def chat(body: ChatBody, customer_id: str = Depends(customer_of)) -> dict[str, Any]:
-        """One customer message through the assistant (A8, A9)."""
+        """One customer message through the assistant (A8, A9, T4, T9)."""
         rate_limit(customer_id)
+        reason = detect_handover(body.message)
         result = chat_once(agent, customer_id, body.chat_id, body.message)
+        if reason is not None and result["ticket"] is None:
+            handover = handover_ticket(
+                desk,
+                model,
+                customer_id,
+                reason,
+                body.message,
+                summary=body.message,
+                customers=customers,
+            )
+            if handover.get("ok"):
+                result["ticket"] = {
+                    "ticket_id": handover["ticket_id"],
+                    "status": handover.get("status", "open"),
+                }
+        ticket = result["ticket"]
+        if ticket is not None and "Our team replies within 24 hours." not in result["reply"]:
+            result["reply"] = (
+                f"{result['reply'].rstrip()} Ticket {ticket['ticket_id']} is "
+                f"{ticket['status']}. Our team replies within 24 hours."
+            ).strip()
         return {"chat_id": body.chat_id, **result}
 
     @app.get("/api/tickets")

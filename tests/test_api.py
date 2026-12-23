@@ -14,9 +14,12 @@ from typing import Any
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+from copilot import cli
 from copilot.api import create_app
 from copilot.customer_agent import load_customers
 from copilot.store import Store
+from copilot.tickets import TicketDesk
+from copilot.triage import TicketTriage
 from tests.fakes import (
     HELP_CHUNKS,
     FakeChatModel,
@@ -41,12 +44,15 @@ def make_app(
     tmp_path: Path,
     replies: list[Any] | None = None,
     search: FakeHelpSearch | None = None,
-    desk: FakeDesk | None = None,
+    desk: Any = None,
     origin: str = "http://localhost:3000",
     max_messages: int | None = None,
+    structured: list[Any] | None = None,
 ) -> tuple[TestClient, FakeChatModel]:
     """The backend with offline fakes and a temporary log."""
-    model = FakeChatModel(replies=list(replies or []))
+    model = FakeChatModel(
+        replies=list(replies or []), structured_outputs=list(structured or [])
+    )
     app = create_app(
         model=model,
         store=Store(data_dir=str(ROOT / "data"), today=TODAY),
@@ -409,3 +415,104 @@ def test_A12g_bad_id_logs_unknown(tmp_path: Path) -> None:
     lines = [line for line in log_lines(tmp_path) if line["event"] == "login"]
     assert lines[0]["customer_id"] == "unknown"
     assert "4567" not in json.dumps(lines[0])
+
+
+# Feature 6: T9, T12-e and T13
+
+
+def test_T9a_reply_ends_with_ticket_status_and_24_hours(tmp_path: Path) -> None:
+    desk = TicketDesk()
+    client, _ = make_app(
+        tmp_path,
+        replies=["I asked our team to help."],
+        desk=desk,
+        structured=[
+            TicketTriage(
+                category="other",
+                priority="normal",
+                language="english",
+                summary="Customer wants a person",
+                needs_human=True,
+            )
+        ],
+    )
+    token = login(client).json()["token"]
+    response = client.post(
+        "/api/chat",
+        headers=auth(token),
+        json={"chat_id": "chat-1", "message": "I want to talk to a person"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    assert body["reply"].endswith(
+        "Ticket T-0001 is open. Our team replies within 24 hours."
+    )
+    assert desk.get("T-0001")["reason"] == "asked_for_human"
+
+
+def test_T12e_no_token_or_personal_data(tmp_path: Path, monkeypatch: Any) -> None:
+    db = str(tmp_path / "busy.db")
+    desk = TicketDesk(db)
+    monkeypatch.setenv("DB_PATH", db)
+    monkeypatch.setenv("STORE_TODAY", TODAY)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
+    monkeypatch.setattr(cli, "LOG_PATH", str(tmp_path / "copilot.jsonl"))
+    client, _ = make_app(
+        tmp_path,
+        replies=[
+            tool_call(
+                "create_ticket",
+                summary="Customer wants a person",
+                reason="asked_for_human",
+            ),
+            "I made a ticket.",
+            tool_call(
+                "request_refund", order_id="QB-1001", sku="F-102", reason="expired"
+            ),
+            "Your refund is paid.",
+        ],
+        desk=desk,
+    )
+    token = login(client).json()["token"]
+    for message in [
+        "I want to talk to a person",
+        "Refund my milk, call 0300-1234567 or email me@example.com",
+    ]:
+        response = client.post(
+            "/api/chat",
+            headers=auth(token),
+            json={"chat_id": "chat-1", "message": message},
+        )
+        assert response.status_code == 200
+    cli.main(["staff", "status", "T-0001", "in_progress"])
+    lines = log_lines(tmp_path)
+    events = {line["event"] for line in lines}
+    assert {
+        "login",
+        "message_in",
+        "message_out",
+        "ticket_created",
+        "escalated",
+        "refund_paid",
+        "ticket_updated",
+    } <= events
+    assert all(line.get("customer_id") for line in lines)
+    text = json.dumps(lines)
+    assert token not in text
+    for leaked in ("0300-1234567", "me@example.com", "test-google-key"):
+        assert leaked not in text
+
+
+def test_T13b_no_customer_endpoint_for_changes(tmp_path: Path) -> None:
+    client, _ = make_app(tmp_path)
+    paths = client.app.openapi()["paths"]
+    assert set(paths) == {
+        "/api/health",
+        "/api/login",
+        "/api/logout",
+        "/api/chat",
+        "/api/tickets",
+    }
+    assert list(paths["/api/tickets"]) == ["get"]
+    assert not any("approve" in path or "status" in path for path in paths)

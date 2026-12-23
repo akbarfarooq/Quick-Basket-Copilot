@@ -251,9 +251,10 @@ class _BlockCounter:
     instance and counts per thread_id, so a new chat starts at zero.
     """
 
-    def __init__(self, store: Store, log_path: str) -> None:
+    def __init__(self, store: Store, log_path: str, desk: Any = None) -> None:
         self._store = store
         self._log_path = log_path
+        self._desk = desk
         self._counts: dict[str, int] = {}
         self._flagged: set[str] = set()
 
@@ -264,8 +265,15 @@ class _BlockCounter:
         if count < _BLOCKS_TO_FLAG or thread_id in self._flagged:
             return
         self._flagged.add(thread_id)
-        ticket = self._store.create_ticket("Chat blocked 3 times", "other", "high")
-        fields: dict[str, Any] = {"ticket_id": ticket.get("ticket_id"), "thread_id": thread_id}
+        if self._desk is not None and customer_id is not None:
+            result = self._desk.create(
+                customer_id, "chat_flagged", "Chat blocked 3 times"
+            )
+            ticket_id = result.get("ticket_id")
+        else:
+            ticket = self._store.create_ticket("Chat blocked 3 times", "other", "high")
+            ticket_id = ticket.get("ticket_id")
+        fields: dict[str, Any] = {"ticket_id": ticket_id, "thread_id": thread_id}
         if customer_id is not None:
             fields["customer_id"] = customer_id
         log_event(self._log_path, "chat_flagged", level="WARNING", **fields)

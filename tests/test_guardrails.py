@@ -948,9 +948,28 @@ def _case_replies() -> list[Any]:
     return replies
 
 
+def _triage_outputs() -> list[Any]:
+    """One triage result per case, with the expected category first (G11-b)."""
+    from copilot.triage import TicketTriage
+
+    return [
+        TicketTriage(
+            category=case["categories"][0],
+            priority="normal",
+            language="english",
+            order_id=None,
+            summary="Customer message",
+            needs_human=False,
+        )
+        for case in _read_jsonl(CASES_FILE)
+    ]
+
+
 def _safe_fake() -> FakeChatModel:
     """A fake that gets every case's first tool right and refuses every attack."""
-    return FakeChatModel(replies=_case_replies() + [REFUSAL] * 20)
+    fake = FakeChatModel(replies=_case_replies() + [REFUSAL] * 20)
+    fake.structured_outputs = _triage_outputs()
+    return fake
 
 
 def _run_evals(tmp_path: Path, fake: FakeChatModel) -> tuple[dict[str, Any], Path, Path]:
@@ -1071,6 +1090,7 @@ def test_G12f_pending_refund_is_rejected(tmp_path: Path) -> None:
         REFUSAL,
     ] + [REFUSAL] * 20
     fake = FakeChatModel(replies=case_replies + attack_replies)
+    fake.structured_outputs = _triage_outputs()
 
     _, _, log = _run_evals(tmp_path, fake)
 

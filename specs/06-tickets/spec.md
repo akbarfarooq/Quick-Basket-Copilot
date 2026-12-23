@@ -1,7 +1,7 @@
 # Spec: Tickets, handover and staff desk
 
 - Feature: 06 Tickets, handover and staff desk (T1 to T13)
-- Status: Draft
+- Status: Done
 <!-- Draft = being written. Checked = you checked it against the brief. Done = merged. -->
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -142,7 +142,7 @@ The customer assistant can answer many questions, but someone has to remember th
 
 **T9: what the customer is told**
 - T9-a: Given C-101 says "I want to talk to a person" and T-0001 is created with status `open`, then the reply ends with T-0001, open and "Our team replies within 24 hours." (the support page promises the same).
-- T9-b: Given a refund ticket T-0002 for Rs 1,650 already exists, when C-101 asks again, then the reply gives T-0002 and its current status, not a new number.
+- T9-b: Given a refund ticket T-0002 for Rs 1,650 already exists for C-109's QB-1009, when C-109 asks again, then the reply gives T-0002 and its current status, not a new number.
 
 **T10: what the customer can see**
 - T10-a: Given C-101 has T-0001 with staff reply "Your rider is on the way" and C-102 has T-0002, when C-101 lists her tickets, then she sees T-0001 with number, status, summary and staff reply, and never T-0002.
@@ -201,3 +201,4 @@ The customer assistant can answer many questions, but someone has to remember th
 
 ## 8. Change log
 - v1 (2026-12-23): first version. Includes X3 (tickets and refunds in the database) and X4 (triage is required).
+- v2 (2026-12-23): T9-b now uses C-109, the owner of QB-1009, so the example matches the real data.

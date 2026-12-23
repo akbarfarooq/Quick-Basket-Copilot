@@ -24,8 +24,8 @@ Phase 1 stays intact: `Store()` without `db_path` behaves exactly as before, and
 | tests/fakes.py | changed | the fake model answers structured output with a scripted `TicketTriage`; the real desk is used in Feature 6 tests |
 | tests/test_tickets.py | new | the desk, handover, triage-independent and staff tests (36 tests) |
 | tests/test_triage.py | new | the triage tests (5 tests) |
-| tests/test_customer_agent.py | changed | Feature 6 tests added to Feature 5's (18 more) |
-| tests/test_api.py | changed | Feature 6 tests added to Feature 5's (2 more) |
+| tests/test_customer_agent.py | changed | Feature 6 tests added to Feature 5's (17 more) |
+| tests/test_api.py | changed | Feature 6 tests added to Feature 5's (3 more) |
 | data/ | unchanged | read only |
 
 ## 3. Data
@@ -153,11 +153,11 @@ The customer still uses the website chat (Feature 7); this feature only changes 
 | test_T12b_refund_ticket_line | T12-b | tests/test_customer_agent.py |
 | test_T12c_ticket_created_and_escalated | T12-c | tests/test_customer_agent.py |
 | test_T12d_staff_move_logs_ticket_updated | T12-d | tests/test_tickets.py |
-| test_T12e_no_token_or_personal_data | T12-e | tests/test_customer_agent.py |
+| test_T12e_no_token_or_personal_data | T12-e | tests/test_api.py |
 | test_T13a_customer_cannot_approve_or_close | T13-a | tests/test_customer_agent.py |
 | test_T13b_no_customer_endpoint_for_changes | T13-b | tests/test_api.py |
 
-All 61 acceptance criteria have exactly one test: 36 in `tests/test_tickets.py`, 5 in `tests/test_triage.py`, 18 in `tests/test_customer_agent.py` and 2 in `tests/test_api.py`. The desk tests use `TicketDesk` on memory or a `tmp_path` database and `Store(data_dir="data", today="2026-12-21")`; the agent tests use `FakeChatModel`, `FakeHelpSearch` and the same real desk; log files go to `tmp_path`.
+All 61 acceptance criteria have exactly one test: 36 in `tests/test_tickets.py`, 5 in `tests/test_triage.py`, 17 in `tests/test_customer_agent.py` and 3 in `tests/test_api.py`. The desk tests use `TicketDesk` on memory or a `tmp_path` database and `Store(data_dir="data", today="2026-12-21")`; the agent tests use `FakeChatModel`, `FakeHelpSearch` and the same real desk; log files go to `tmp_path`.
 
 ## 7. Risks
 - Triage is an AI step and can be wrong: R20 to R23 are plain Python and override it (order ID from the message, safety urgent, legal at least high, summary cut), and a failure never loses the ticket.

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -71,8 +72,13 @@ def _normalize_reason(reason: str) -> str | None:
 class Store:
     """One QuickBasket store with its own orders, tickets and refunds (R18)."""
 
-    def __init__(self, data_dir: str | Path = "data", today: str | None = None) -> None:
-        """Load the given data and start with no tickets and no refunds."""
+    def __init__(
+        self,
+        data_dir: str | Path = "data",
+        today: str | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
+        """Load the given data; with db_path, load the saved tickets and refunds too."""
         data_path = Path(data_dir)
         self.today: date = date.fromisoformat(today if today is not None else store_today())
         orders: list[dict[str, Any]] = json.loads(
@@ -93,6 +99,49 @@ class Store:
         self._refunded_lines: set[tuple[str, str]] = set()
         self._next_refund = 1
         self._next_ticket = 1
+        self._db: sqlite3.Connection | None = None
+        if db_path is not None:
+            path = str(db_path)
+            if path != ":memory:":
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+            self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+            self._db.row_factory = sqlite3.Row
+            self._db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    order_id TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    amount INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS phase1_tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    order_id TEXT
+                );
+                """
+            )
+            self._db.commit()
+            self._load_saved()
+
+    def _load_saved(self) -> None:
+        """Load the saved refunds and Phase 1 tickets, and the next numbers (X3)."""
+        if self._db is None:
+            return
+        for row in self._db.execute("SELECT * FROM refunds ORDER BY rowid"):
+            refund = dict(row)
+            self._refunds.append(refund)
+            self._refunded_lines.add((refund["order_id"], refund["sku"]))
+            number = int(str(refund["refund_id"]).split("-")[-1])
+            self._next_refund = max(self._next_refund, number + 1)
+        for row in self._db.execute("SELECT * FROM phase1_tickets ORDER BY rowid"):
+            ticket = dict(row)
+            self._tickets.append(ticket)
+            number = int(str(ticket["ticket_id"]).split("-")[-1])
+            self._next_ticket = max(self._next_ticket, number + 1)
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         """Look up an order by any accepted ID form (R1 to R4)."""
@@ -205,6 +254,19 @@ class Store:
                 "amount": line["line_total"],
             }
         )
+        if self._db is not None:
+            self._db.execute(
+                "INSERT INTO refunds (refund_id, order_id, sku, reason, amount) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    refund_id,
+                    order["order_id"],
+                    line["sku"],
+                    _normalize_reason(reason) or reason,
+                    line["line_total"],
+                ),
+            )
+            self._db.commit()
         return {"ok": True, "refund_id": refund_id, "amount": line["line_total"]}
 
     def create_ticket(
@@ -237,6 +299,13 @@ class Store:
                 "order_id": canonical_order,
             }
         )
+        if self._db is not None:
+            self._db.execute(
+                "INSERT INTO phase1_tickets (ticket_id, summary, category, priority, "
+                "order_id) VALUES (?, ?, ?, ?, ?)",
+                (ticket_id, summary, category, priority, canonical_order),
+            )
+            self._db.commit()
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:
