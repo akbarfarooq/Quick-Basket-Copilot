@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_model
+from copilot.config import get_embeddings, get_model, get_vector_client
+from copilot.knowledge import build_index
 from copilot.logs import log_event, summarize_logs
 from copilot.store import Store
 
@@ -172,6 +174,13 @@ def chat() -> None:
         print(f"Copilot: {reply}")
 
 
+def rebuild_index() -> None:
+    """Rebuild the help center index and print the counts (K5)."""
+    collection = os.environ.get("PINECONE_INDEX", "quickbasket_help")
+    counts = build_index(get_vector_client(), get_embeddings(), collection=collection)
+    print(f"{counts['pages']} pages, {counts['chunks']} chunks")
+
+
 def _detail(value: Any) -> str:
     """One log value in a readable form, without JSON braces or quotes."""
     if isinstance(value, dict):
@@ -223,12 +232,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="copilot")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("chat", help="staff chat with the copilot")
+    commands.add_parser("rebuild-index", help="rebuild the help center index")
     logs = commands.add_parser("logs", help="show the log summary")
     logs.add_argument("--last", type=int, default=None, help="show the last N lines")
     args = parser.parse_args(argv)
 
     if args.command == "chat":
         chat()
+    elif args.command == "rebuild-index":
+        rebuild_index()
     elif args.command == "logs":
         show_logs(args.last)
 
