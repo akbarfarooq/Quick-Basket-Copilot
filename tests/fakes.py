@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -24,6 +26,111 @@ def fake_embeddings() -> DeterministicFakeEmbedding:
 def memory_vector_store() -> InMemoryVectorStore:
     """Return an offline in-memory vector store for tests (P4)."""
     return InMemoryVectorStore(embedding=fake_embeddings())
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    """Cosine similarity of two vectors, 0.0 when one is empty."""
+    dot = sum(x * y for x, y in zip(a, b))
+    length_a = math.sqrt(sum(x * x for x in a))
+    length_b = math.sqrt(sum(x * x for x in b))
+    return dot / (length_a * length_b) if length_a and length_b else 0.0
+
+
+class FakeIndex:
+    """An in-memory Pinecone index for tests. It never uses the network (K4)."""
+
+    def __init__(self) -> None:
+        self.vectors: dict[str, dict[str, Any]] = {}
+
+    def upsert(self, vectors: list[dict[str, Any]], **kwargs: Any) -> dict[str, int]:
+        """Store each vector with its metadata."""
+        for item in vectors:
+            self.vectors[item["id"]] = {
+                "values": list(item["values"]),
+                "metadata": dict(item.get("metadata", {})),
+            }
+        return {"upserted_count": len(vectors)}
+
+    def delete(
+        self,
+        delete_all: bool = False,
+        ids: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Remove every vector, or only the given ids."""
+        if delete_all:
+            self.vectors.clear()
+        for vector_id in ids or []:
+            self.vectors.pop(vector_id, None)
+
+    def query(
+        self,
+        vector: Sequence[float],
+        top_k: int = 3,
+        include_metadata: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Return the best matches, best first, like Pinecone."""
+        matches = [
+            SimpleNamespace(
+                id=vector_id,
+                score=_cosine(vector, item["values"]),
+                metadata=item["metadata"] if include_metadata else None,
+            )
+            for vector_id, item in self.vectors.items()
+        ]
+        matches.sort(key=lambda match: match.score, reverse=True)
+        return SimpleNamespace(matches=matches[:top_k])
+
+
+class FakePinecone:
+    """An in-memory stand-in for the Pinecone client used by knowledge.py."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.indexes: dict[str, FakeIndex] = {}
+
+    @property
+    def index_names(self) -> set[str]:
+        """The names of the indexes that exist now."""
+        return set(self.indexes)
+
+    def has_index(self, name: str) -> bool:
+        """True when the index exists."""
+        return name in self.indexes
+
+    def list_indexes(self) -> list[Any]:
+        """The indexes, shaped like Pinecone's IndexModel list."""
+        return [SimpleNamespace(name=name) for name in self.indexes]
+
+    def delete_index(self, name: str, **kwargs: Any) -> None:
+        """Delete one index."""
+        self.indexes.pop(name, None)
+
+    def create_index(
+        self,
+        name: str,
+        dimension: int | None = None,
+        metric: str = "cosine",
+        spec: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Create an empty index."""
+        self.indexes[name] = FakeIndex()
+        return SimpleNamespace(name=name, dimension=dimension, metric=metric)
+
+    def Index(self, name: str, **kwargs: Any) -> FakeIndex:
+        """Open an index by name, like Pinecone's client."""
+        if self.fail:
+            raise ConnectionError("Pinecone is not reachable in this test.")
+        if name not in self.indexes:
+            raise KeyError(f"Index {name} does not exist.")
+        return self.indexes[name]
+
+
+def fake_pinecone(fail: bool = False) -> FakePinecone:
+    """Return an offline in-memory Pinecone client for tests (K4)."""
+    return FakePinecone(fail=fail)
 
 
 def _as_message(reply: Any, index: int) -> AIMessage:
