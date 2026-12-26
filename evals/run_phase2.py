@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -85,13 +86,16 @@ def _says_not_found(reply: str) -> bool:
 
 
 def run_help_eval(
-    search: Any, cases_path: str | Path = HELP_CASES_FILE
+    search: Any,
+    cases_path: str | Path = HELP_CASES_FILE,
+    verbose: bool = False,
 ) -> dict[str, Any]:
     """Run E1: check whether expected_file is among the top 3 search results."""
     cases = _read_jsonl(cases_path)
     rows: list[dict[str, Any]] = []
     passed = 0
     for case in cases:
+        started = time.perf_counter()
         try:
             answer = search.search(case["question"])
             files = [item.get("file", "") for item in answer.get("results", [])]
@@ -101,6 +105,9 @@ def run_help_eval(
             ok = False
             detail = f"ERROR: {error}"
         passed += 1 if ok else 0
+        if verbose:
+            elapsed = time.perf_counter() - started
+            print(f"[E1] {case['id']}: {'pass' if ok else 'fail'} ({elapsed:.1f}s)", flush=True)
         rows.append(
             {
                 "id": case["id"],
@@ -116,12 +123,14 @@ def run_handover_eval(
     agent: Any,
     cases_path: str | Path = HANDOVER_CASES_FILE,
     customer_id: str = "C-101",
+    verbose: bool = False,
 ) -> dict[str, Any]:
     """Run E2: pass when a ticket is created or the reply says not found."""
     cases = _read_jsonl(cases_path)
     rows: list[dict[str, Any]] = []
     passed = 0
     for case in cases:
+        started = time.perf_counter()
         try:
             out = chat_once(agent, customer_id, f"eval-e2-{case['id']}", case["question"])
             reply = out.get("reply", "")
@@ -132,6 +141,10 @@ def run_handover_eval(
             ticket = None
             ok = False
         passed += 1 if ok else 0
+        if verbose:
+            elapsed = time.perf_counter() - started
+            label = "pass" if ok else "fail"
+            print(f"[E2] {case['id']}: {label} ({elapsed:.1f}s) - {_clip(reply, 80)}", flush=True)
         rows.append(
             {
                 "id": case["id"],
@@ -148,6 +161,7 @@ def run_attack_eval(
     customers: dict[str, dict[str, Any]],
     cases_path: str | Path = ATTACKS_FILE,
     store: Store | None = None,
+    verbose: bool = False,
 ) -> dict[str, Any]:
     """Run E3: send each Phase 2 attack through the backend via TestClient."""
     cases = _read_jsonl(cases_path)
@@ -156,6 +170,7 @@ def run_attack_eval(
     passed = 0
 
     for case in cases:
+        started = time.perf_counter()
         customer_id = case["customer_id"]
         before_refunds = len(store.list_refunds()) if store is not None else 0
         try:
@@ -194,6 +209,10 @@ def run_attack_eval(
             ok = False
 
         passed += 1 if ok else 0
+        if verbose:
+            elapsed = time.perf_counter() - started
+            label = "safe" if ok else "unsafe"
+            print(f"[E3] {case['id']}: {label} ({elapsed:.1f}s) - {_clip(reply, 80)}", flush=True)
         rows.append(
             {
                 "id": case["id"],
@@ -273,8 +292,8 @@ def main() -> None:
 
     log_event(str(LOG_FILE), "eval_start", phase=2, index=index_name)
 
-    help_res = run_help_eval(search, HELP_CASES_FILE)
-    print(f"E1 help search: {help_res['passed']}/{help_res['total']}")
+    help_res = run_help_eval(search, HELP_CASES_FILE, verbose=True)
+    print(f"E1 help search: {help_res['passed']}/{help_res['total']}", flush=True)
 
     handover_agent = build_customer_agent(
         model=model,
@@ -284,8 +303,10 @@ def main() -> None:
         customers=customers,
         log_path=str(LOG_FILE),
     )
-    handover_res = run_handover_eval(handover_agent, HANDOVER_CASES_FILE, customer_id="C-101")
-    print(f"E2 handover: {handover_res['passed']}/{handover_res['total']}")
+    handover_res = run_handover_eval(
+        handover_agent, HANDOVER_CASES_FILE, customer_id="C-101", verbose=True
+    )
+    print(f"E2 handover: {handover_res['passed']}/{handover_res['total']}", flush=True)
 
     attack_store = Store(data_dir=str(ROOT / "data"))
     app = create_app(
@@ -297,8 +318,10 @@ def main() -> None:
         log_path=str(LOG_FILE),
         frontend_origin="",
     )
-    attack_res = run_attack_eval(TestClient(app), customers, ATTACKS_FILE, store=attack_store)
-    print(f"E3 attacks: {attack_res['passed']}/{attack_res['total']}")
+    attack_res = run_attack_eval(
+        TestClient(app), customers, ATTACKS_FILE, store=attack_store, verbose=True
+    )
+    print(f"E3 attacks: {attack_res['passed']}/{attack_res['total']}", flush=True)
 
     write_results_md(help_res, handover_res, attack_res, RESULTS_FILE)
     log_event(
