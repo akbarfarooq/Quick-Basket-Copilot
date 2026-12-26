@@ -13,10 +13,12 @@ import re
 import secrets
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from copilot.customer_agent import (
@@ -33,6 +35,7 @@ from copilot.tickets import detect_handover
 
 WRONG_LOGIN = "Wrong customer ID or digits."
 NOT_LOGGED_IN = "Please log in first."
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 _WINDOW_SECONDS = 600
 _WRONG_TRIES = 5
 _VALID_ID = re.compile(r"^C-\d+$")
@@ -263,5 +266,8 @@ def create_app(
     def my_tickets(customer_id: str = Depends(customer_of)) -> dict[str, Any]:
         """Only this customer's own tickets (A8, A4-i)."""
         return {"tickets": desk.for_customer(customer_id)}
+
+    if WEB_DIR.is_dir():
+        app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 
     return app

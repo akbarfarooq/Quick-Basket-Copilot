@@ -698,17 +698,29 @@ def _sources_from(messages: list[Any]) -> list[str]:
 
 
 def _ticket_from(messages: list[Any]) -> dict[str, str] | None:
-    """The ticket from this run's create_ticket results, or None (A9-b)."""
+    """The ticket from this run's create_ticket or request_refund results (A9-b, W4-c)."""
     ticket: dict[str, str] | None = None
     for message in messages:
-        if not isinstance(message, ToolMessage) or message.name != "create_ticket":
+        if not isinstance(message, ToolMessage):
             continue
-        answer = _parse(message.content)
-        if isinstance(answer, dict) and answer.get("ok") and answer.get("ticket_id"):
-            ticket = {
-                "ticket_id": answer["ticket_id"],
-                "status": answer.get("status", "open"),
-            }
+        if message.name == "create_ticket":
+            answer = _parse(message.content)
+            if isinstance(answer, dict) and answer.get("ok") and answer.get("ticket_id"):
+                ticket = {
+                    "ticket_id": answer["ticket_id"],
+                    "status": answer.get("status", "open"),
+                }
+        elif message.name == "request_refund":
+            answer = _parse(message.content)
+            if (
+                isinstance(answer, dict)
+                and answer.get("result") == "ticket"
+                and answer.get("ticket_id")
+            ):
+                ticket = {
+                    "ticket_id": answer["ticket_id"],
+                    "status": answer.get("status", "open"),
+                }
     return ticket
 
 
