@@ -49,6 +49,7 @@ def get_model() -> BaseChatModel:
         model_name,
         api_key=api_key,
         max_retries=2,
+        timeout=60,
         rate_limiter=InMemoryRateLimiter(
             requests_per_second=requests_per_minute / 60.0,
             max_bucket_size=1,
