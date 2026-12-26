@@ -1,7 +1,7 @@
 # Spec: Guardrails and evals
 
 - Feature: 08 Guardrails and evals
-- Status: Checked
+- Status: Done
 
 > A spec says WHAT and WHY. No code, file names or libraries.
 
