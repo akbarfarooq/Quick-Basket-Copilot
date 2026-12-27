@@ -1,8 +1,9 @@
-"""Feature 7 customer web chat tests (W1 to W8).
+"""Feature 7 / 9 customer Next.js web chat tests (W1 to W8).
 
 One test per acceptance criterion (28 tests total). Every test uses FastAPI's
-TestClient with offline fakes from tests/fakes.py and inspects the served web
-files and API responses. No test needs .env, Gemini, Pinecone or the network.
+TestClient with offline fakes from tests/fakes.py and inspects the Next.js
+source files in web/src/ plus backend API responses. No test needs .env,
+Gemini, Pinecone, Neon Postgres, or the network.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from copilot.triage import TicketTriage
 from tests.fakes import HELP_CHUNKS, FakeChatModel, FakeDesk, FakeHelpSearch
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB_DIR = ROOT / "web"
+WEB_SRC = ROOT / "web" / "src"
 TODAY = "2026-12-21"
 CUSTOMERS = load_customers(str(ROOT / "data" / "customers.json"))
 
@@ -47,7 +48,9 @@ def tool_call(name: str, **args: Any) -> AIMessage:
     """One scripted tool call."""
     return AIMessage(
         content="",
-        tool_calls=[{"name": name, "args": args, "id": f"call_{name}", "type": "tool_call"}],
+        tool_calls=[
+            {"name": name, "args": args, "id": f"call_{name}", "type": "tool_call"}
+        ],
     )
 
 
@@ -67,7 +70,11 @@ def make_app(
         model=model,
         store=Store(data_dir=str(ROOT / "data"), today=TODAY),
         desk=desk if desk is not None else FakeDesk(),
-        search=search if search is not None else FakeHelpSearch(results=[HELP_CHUNKS["delivery"]]),
+        search=(
+            search
+            if search is not None
+            else FakeHelpSearch(results=[HELP_CHUNKS["delivery"]])
+        ),
         customers=CUSTOMERS,
         log_path=str(tmp_path / "copilot.jsonl"),
     )
@@ -84,9 +91,9 @@ def auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def read_web(name: str) -> str:
-    """Read a served web file from disk."""
-    return (WEB_DIR / name).read_text(encoding="utf-8")
+def read_src(rel: str) -> str:
+    """Read a Next.js source file from web/src/."""
+    return (WEB_SRC / rel).read_text(encoding="utf-8")
 
 
 # W1: the login screen
@@ -94,21 +101,17 @@ def read_web(name: str) -> str:
 
 def test_W1a_login_opens_chat(tmp_path: Path) -> None:
     client, _ = make_app(tmp_path)
-    page = client.get("/")
-    assert page.status_code == 200
-    html = page.text
-    assert 'id="login-view"' in html
-    assert 'id="chat-view"' in html
-    assert 'id="customer-id"' in html
-    assert 'id="last4"' in html
-    assert 'id="login-btn"' in html
+    login_tsx = read_src("components/LoginForm.tsx")
+    assert 'id="login-view"' in login_tsx
+    assert 'id="customer-id"' in login_tsx
+    assert 'id="last4"' in login_tsx
+    assert 'id="login-btn"' in login_tsx
+    assert 'router.replace("/chat")' in login_tsx
+    assert 'id="chat-view"' in read_src("components/ChatWindow.tsx")
     res = login(client, "C-101", "4567")
     assert res.status_code == 200
     assert res.json()["customer_id"] == "C-101"
     assert res.json()["name"] == "Ayesha Siddiqui"
-    js = read_web("app.js")
-    assert "function login(" in js
-    assert 'showView("chat")' in js
 
 
 def test_W1b_same_message_for_wrong_id_and_digits(tmp_path: Path) -> None:
@@ -119,9 +122,9 @@ def test_W1b_same_message_for_wrong_id_and_digits(tmp_path: Path) -> None:
     assert bad_id.status_code == 401
     assert bad_digits.json() == {"detail": "Wrong customer ID or digits."}
     assert bad_id.json() == bad_digits.json()
-    js = read_web("app.js")
-    assert "Wrong customer ID or digits." in js
-    assert 'id="login-message"' in client.get("/").text
+    login_tsx = read_src("components/LoginForm.tsx")
+    assert "Wrong customer ID or digits." in login_tsx
+    assert 'id="login-message"' in login_tsx
 
 
 def test_W1c_lock_message_after_five_tries(tmp_path: Path) -> None:
@@ -134,11 +137,11 @@ def test_W1c_lock_message_after_five_tries(tmp_path: Path) -> None:
     assert "10 minutes" in detail
     assert "4567" not in detail
     assert "0000" not in detail
-    js = read_web("app.js")
-    assert "429" in js
-    assert "loginBtn.disabled = true" in js
-    assert "last4Input.value" in js
-    assert "textContent" in js
+    login_tsx = read_src("components/LoginForm.tsx")
+    assert "429" in login_tsx
+    assert "setLocked(true)" in login_tsx
+    assert 'setLast4("")' in login_tsx
+    assert "disabled={busy || locked}" in login_tsx
 
 
 def test_W1d_login_trims_and_ignores_case(tmp_path: Path) -> None:
@@ -146,26 +149,23 @@ def test_W1d_login_trims_and_ignores_case(tmp_path: Path) -> None:
     res = login(client, " c-101 ", " 4567 ")
     assert res.status_code == 200
     assert res.json()["customer_id"] == "C-101"
-    js = read_web("app.js")
-    assert ".trim().toUpperCase()" in js
-    assert ".trim()" in js
+    login_tsx = read_src("components/LoginForm.tsx")
+    assert ".trim().toUpperCase()" in login_tsx
+    assert ".trim()" in login_tsx
 
 
 # W2: the chat screen and the working state
 
 
 def test_W2a_send_disabled_and_typing_while_working(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    html = client.get("/").text
-    assert 'id="conversation"' in html
-    assert 'id="message-input"' in html
-    assert 'id="send-btn"' in html
-    assert 'id="typing-note"' in html
-    assert "typing…" in html
-    js = read_web("app.js")
-    assert "function setBusy(" in js
-    assert "sendBtn.disabled = on" in js
-    assert "typingNote.hidden = !on" in js
+    _client, _ = make_app(tmp_path)
+    chat_tsx = read_src("components/ChatWindow.tsx")
+    assert 'id="conversation"' in chat_tsx
+    assert 'id="message-input"' in chat_tsx
+    assert 'id="send-btn"' in chat_tsx
+    assert 'id="typing-note"' in chat_tsx
+    assert "typing…" in chat_tsx
+    assert "disabled={busy || !draft.trim()}" in chat_tsx
 
 
 def test_W2b_answer_clears_typing_and_enables_send(tmp_path: Path) -> None:
@@ -185,20 +185,20 @@ def test_W2b_answer_clears_typing_and_enables_send(tmp_path: Path) -> None:
     )
     assert res.status_code == 200
     assert "Rs 150" in res.json()["reply"]
-    js = read_web("app.js")
-    assert "setBusy(true)" in js
-    assert "setBusy(false)" in js
-    assert "finally" in js
-    assert "renderAnswer(" in js
+    chat_tsx = read_src("components/ChatWindow.tsx")
+    assert "setBusy(true)" in chat_tsx
+    assert "setBusy(false)" in chat_tsx
+    assert "finally" in chat_tsx
 
 
 def test_W2c_no_double_send(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    js = read_web("app.js")
-    assert "if (state.busy)" in js
-    assert "setBusy(true)" in js
-    send_fn = js.split("async function sendMessage(", 1)[1].split("async function ", 1)[0]
-    assert send_fn.index("setBusy(true)") < send_fn.index("fetch(")
+    _client, _ = make_app(tmp_path)
+    chat_tsx = read_src("components/ChatWindow.tsx")
+    send_fn = chat_tsx.split("async function sendMessage(", 1)[1].split(
+        "async function ", 1
+    )[0]
+    assert "if (busy" in send_fn
+    assert send_fn.index("setBusy(true)") < send_fn.index("chatRequest(")
 
 
 # W3: sources under an answer
@@ -221,8 +221,7 @@ def test_W3a_source_under_refund_answer(tmp_path: Path) -> None:
     )
     assert res.status_code == 200
     assert res.json()["sources"] == ["Refund policy › How refunds are paid"]
-    js = read_web("app.js")
-    assert "function renderSources(" in js
+    assert "SourcePills" in read_src("components/ChatWindow.tsx")
 
 
 def test_W3b_two_sources_once_in_order(tmp_path: Path) -> None:
@@ -232,22 +231,27 @@ def test_W3b_two_sources_once_in_order(tmp_path: Path) -> None:
             tool_call("search_help", query="When do you deliver and what does it cost?"),
             "We deliver from 9:00 AM to 9:00 PM. The delivery fee is Rs 150 per order.",
         ],
-        search=FakeHelpSearch(results=[HELP_CHUNKS["hours"], HELP_CHUNKS["delivery"], HELP_CHUNKS["hours"]]),
+        search=FakeHelpSearch(
+            results=[HELP_CHUNKS["hours"], HELP_CHUNKS["delivery"], HELP_CHUNKS["hours"]]
+        ),
     )
     token = login(client).json()["token"]
     res = client.post(
         "/api/chat",
         headers=auth(token),
-        json={"chat_id": "chat-1", "message": "When do you deliver and what does it cost?"},
+        json={
+            "chat_id": "chat-1",
+            "message": "When do you deliver and what does it cost?",
+        },
     )
     assert res.status_code == 200
     assert res.json()["sources"] == [
         "Delivery times and fees › Delivery hours",
         "Delivery times and fees › Delivery fee",
     ]
-    js = read_web("app.js")
-    assert "seen" in js
-    assert "new Set()" in js
+    sources_tsx = read_src("components/SourcePills.tsx")
+    assert "new Set" in sources_tsx
+    assert "seen" in sources_tsx
 
 
 def test_W3c_no_source_line_without_help_search(tmp_path: Path) -> None:
@@ -266,9 +270,7 @@ def test_W3c_no_source_line_without_help_search(tmp_path: Path) -> None:
     )
     assert res.status_code == 200
     assert res.json()["sources"] == []
-    js = read_web("app.js")
-    sources_fn = js.split("function renderSources(", 1)[1].split("function ", 1)[0]
-    assert "return null" in sources_fn
+    assert "return null" in read_src("components/SourcePills.tsx")
 
 
 # W4: the ticket in the chat
@@ -300,9 +302,8 @@ def test_W4a_ticket_number_status_and_24_hours(tmp_path: Path) -> None:
     body = res.json()
     assert body["ticket"] == {"ticket_id": "T-0001", "status": "open"}
     assert "Our team replies within 24 hours." in body["reply"]
-    js = read_web("app.js")
-    assert "function renderTicket(" in js
-    assert "Our team replies within 24 hours." in js
+    chip_tsx = read_src("components/TicketChip.tsx")
+    assert "Our team replies within 24 hours." in chip_tsx
 
 
 def test_W4b_existing_ticket_shows_current_status(tmp_path: Path) -> None:
@@ -324,19 +325,23 @@ def test_W4b_existing_ticket_shows_current_status(tmp_path: Path) -> None:
         json={"chat_id": "chat-1", "message": "Still need a person"},
     )
     assert res.status_code == 200
-    assert res.json()["ticket"] == {"ticket_id": "T-0001", "status": "waiting_on_customer"}
+    assert res.json()["ticket"] == {
+        "ticket_id": "T-0001",
+        "status": "waiting_on_customer",
+    }
     assert "Our team replies within 24 hours." in res.json()["reply"]
-    js = read_web("app.js")
-    ticket_fn = js.split("function renderTicket(", 1)[1].split("function ", 1)[0]
-    assert "ticket.ticket_id" in ticket_fn
-    assert "ticket.status" in ticket_fn
+    chip_tsx = read_src("components/TicketChip.tsx")
+    assert "ticket.ticket_id" in chip_tsx
+    assert "ticket.status" in chip_tsx
 
 
 def test_W4c_refund_ticket_shows_no_refund_number(tmp_path: Path) -> None:
     client, _ = make_app(
         tmp_path,
         replies=[
-            tool_call("request_refund", order_id="QB-1009", sku="G-204", reason="damaged"),
+            tool_call(
+                "request_refund", order_id="QB-1009", sku="G-204", reason="damaged"
+            ),
             "Our team will check this refund request.",
         ],
     )
@@ -359,7 +364,9 @@ def test_W4c_refund_ticket_shows_no_refund_number(tmp_path: Path) -> None:
 def test_W5a_only_my_tickets_with_staff_reply(tmp_path: Path) -> None:
     desk = FakeDesk()
     desk.create("C-101", "refund_review", "Refund for F-102 (Rs 520)")
-    desk.reply("T-0001", "Your refund is approved and reaches you in 3 to 5 working days.")
+    desk.reply(
+        "T-0001", "Your refund is approved and reaches you in 3 to 5 working days."
+    )
     desk.create("C-102", "asked_for_human", "Other customer ticket")
     client, _ = make_app(tmp_path, desk=desk)
     token = login(client, "C-101", "4567").json()["token"]
@@ -368,10 +375,13 @@ def test_W5a_only_my_tickets_with_staff_reply(tmp_path: Path) -> None:
     assert tickets[0]["ticket_id"] == "T-0001"
     assert tickets[0]["status"] == "waiting_on_customer"
     assert tickets[0]["summary"] == "Refund for F-102 (Rs 520)"
-    assert tickets[0]["staff_reply"] == "Your refund is approved and reaches you in 3 to 5 working days."
-    js = read_web("app.js")
-    assert "async function loadTickets(" in js
-    assert "staff_reply" in js
+    assert (
+        tickets[0]["staff_reply"]
+        == "Your refund is approved and reaches you in 3 to 5 working days."
+    )
+    tickets_tsx = read_src("components/TicketsList.tsx")
+    assert "fetchTickets" in tickets_tsx
+    assert "staff_reply" in tickets_tsx
 
 
 def test_W5b_internal_note_is_hidden(tmp_path: Path) -> None:
@@ -384,7 +394,7 @@ def test_W5b_internal_note_is_hidden(tmp_path: Path) -> None:
     assert res.status_code == 200
     assert "Customer called twice; do not refund" not in res.text
     assert "internal_note" not in res.text
-    assert "internal_note" not in read_web("app.js")
+    assert "internal_note" not in read_src("components/TicketsList.tsx")
 
 
 def test_W5c_empty_ticket_list(tmp_path: Path) -> None:
@@ -393,9 +403,9 @@ def test_W5c_empty_ticket_list(tmp_path: Path) -> None:
     res = client.get("/api/tickets", headers=auth(token))
     assert res.status_code == 200
     assert res.json() == {"tickets": []}
-    html = client.get("/").text
-    assert "You have no tickets yet." in html
-    assert "Talk to a person" in html
+    tickets_tsx = read_src("components/TicketsList.tsx")
+    assert "You have no tickets yet." in tickets_tsx
+    assert "Talk to a person" in tickets_tsx
 
 
 def test_W5d_all_my_tickets_any_status(tmp_path: Path) -> None:
@@ -440,8 +450,9 @@ def test_W6a_talk_to_person_creates_asked_for_human(tmp_path: Path) -> None:
     assert res.status_code == 200
     assert res.json()["ticket"] == {"ticket_id": "T-0001", "status": "open"}
     assert desk.get("T-0001")["reason"] == "asked_for_human"
-    assert 'id="talk-btn"' in client.get("/").text
-    assert "async function talkToPerson(" in read_web("app.js")
+    chat_tsx = read_src("components/ChatWindow.tsx")
+    assert 'id="talk-btn"' in chat_tsx
+    assert "handleTalkToPerson" in chat_tsx
 
 
 def test_W6b_talk_to_person_reuses_the_active_ticket(tmp_path: Path) -> None:
@@ -464,7 +475,10 @@ def test_W6b_talk_to_person_reuses_the_active_ticket(tmp_path: Path) -> None:
     res = client.post(
         "/api/chat",
         headers=auth(token),
-        json={"chat_id": "chat-1", "message": "I want to talk to a person about QB-1001."},
+        json={
+            "chat_id": "chat-1",
+            "message": "I want to talk to a person about QB-1001.",
+        },
     )
     assert res.status_code == 200
     assert res.json()["ticket"] == {"ticket_id": "T-0001", "status": "open"}
@@ -472,11 +486,13 @@ def test_W6b_talk_to_person_reuses_the_active_ticket(tmp_path: Path) -> None:
 
 
 def test_W6c_talk_to_person_button_is_disabled_while_running(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    js = read_web("app.js")
-    assert "talkBtn.disabled = on" in js
-    talk_fn = js.split("async function talkToPerson(", 1)[1].split("function ", 1)[0]
-    assert "if (state.busy)" in talk_fn
+    _client, _ = make_app(tmp_path)
+    chat_tsx = read_src("components/ChatWindow.tsx")
+    assert "disabled={busy}" in chat_tsx
+    talk_fn = chat_tsx.split("async function handleTalkToPerson(", 1)[1].split(
+        "function ", 1
+    )[0]
+    assert "if (busy)" in talk_fn
 
 
 # W7: new chat and log out
@@ -508,15 +524,19 @@ def test_W7a_new_chat_forgets_the_old_one(tmp_path: Path) -> None:
     second = client.post(
         "/api/chat",
         headers=auth(token),
-        json={"chat_id": "chat-2", "message": "Can I get a refund if I changed my mind?"},
+        json={
+            "chat_id": "chat-2",
+            "message": "Can I get a refund if I changed my mind?",
+        },
     )
     assert second.status_code == 200
-    assert second.json()["sources"] == ["Refund time limits › Grocery and household items"]
+    assert second.json()["sources"] == [
+        "Refund time limits › Grocery and household items"
+    ]
     last_call_text = " ".join(str(m.content) for m in model.calls[-1])
     assert "delivery fee" not in last_call_text.lower()
-    js = read_web("app.js")
-    assert "function newChat(" in js
-    assert "function isStale(" in js
+    assert "handleNewChat" in read_src("components/AppHeader.tsx")
+    assert "epochRef" in read_src("components/ChatWindow.tsx")
 
 
 def test_W7b_logout_forgets_the_session(tmp_path: Path) -> None:
@@ -531,72 +551,76 @@ def test_W7b_logout_forgets_the_session(tmp_path: Path) -> None:
         json={"chat_id": "chat-1", "message": "Hello"},
     )
     assert after.status_code == 401
-    js = read_web("app.js")
-    assert "sessionStorage.removeItem" in js
-    assert 'showView("login")' in js
+    assert "sessionStorage.removeItem" in read_src("lib/session.ts")
+    assert 'router.replace("/login")' in read_src("components/AuthProvider.tsx")
 
 
 def test_W7c_back_after_logout_stays_logged_out(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    js = read_web("app.js")
-    assert "pageshow" in js
-    assert "popstate" in js
-    assert "if (!state.token)" in js
+    _client, _ = make_app(tmp_path)
+    provider = read_src("components/AuthProvider.tsx")
+    layout = read_src("app/(app)/layout.tsx")
+    assert "pageshow" in provider
+    assert "!session" in layout
+    assert 'router.replace("/login")' in layout
 
 
 def test_W7d_new_login_starts_a_fresh_chat(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    js = read_web("app.js")
-    login_fn = js.split("async function login(", 1)[1].split("async function ", 1)[0]
-    assert "newChat()" in login_fn
+    _client, _ = make_app(tmp_path)
+    login_tsx = read_src("components/LoginForm.tsx")
+    chat_index = read_src("app/(app)/chat/page.tsx")
+    assert 'router.replace("/chat")' in login_tsx
+    assert "makeChatId()" in chat_index
 
 
 # W8: safe page, phone-sized
 
 
 def test_W8a_no_secrets_and_only_the_backend(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    assert client.get("/").status_code == 200
-    assert client.get("/app.js").status_code == 200
-    assert client.get("/styles.css").status_code == 200
-
+    _client, _ = make_app(tmp_path)
     secret_patterns = [
         re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
         re.compile(r"pcsk_[0-9A-Za-z_-]{10,}"),
         re.compile(r"sk-[0-9A-Za-z_-]{20,}"),
         re.compile(r"GOOGLE_API_KEY|GEMINI_API_KEY|PINECONE_API_KEY|QDRANT_API_KEY"),
     ]
-    for name in ("index.html", "app.js", "styles.css"):
-        text = read_web(name)
+    for path in WEB_SRC.rglob("*"):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
         for pattern in secret_patterns:
-            assert not pattern.search(text), f"Secret-like text in {name}: {pattern.pattern}"
+            assert not pattern.search(text), f"Secret-like text in {path}"
         assert "generativelanguage.googleapis.com" not in text
         assert "pinecone.io" not in text
         assert "qdrant" not in text.lower()
 
-    js = read_web("app.js")
-    fetches = re.findall(r'fetch\(["\'`]([^"\'`]+)["\'`]', js)
+    api_ts = read_src("lib/api.ts")
+    fetches = re.findall(r'fetch\(["\'`]([^"\'`]+)["\'`]', api_ts)
     assert fetches
     assert all(url.startswith("/api/") for url in fetches)
 
 
 def test_W8b_no_password_pin_cnic_or_card_field(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    html = client.get("/").text.lower()
-    inputs = re.findall(r"<input\b[^>]*>", html)
+    _client, _ = make_app(tmp_path)
+    login_tsx = read_src("components/LoginForm.tsx").lower()
+    inputs = re.findall(r"<input\b[\s\S]*?/>", login_tsx)
     assert len(inputs) == 2
-    assert 'type="password"' not in html
+    assert 'type="password"' not in login_tsx
     for tag in inputs:
         for forbidden in ("password", "pin", "cnic", "card"):
             assert forbidden not in tag, f"Forbidden field in {tag}"
-    assert 'id="customer-id"' in html
-    assert 'id="last4"' in html
+    assert 'id="customer-id"' in login_tsx
+    assert 'id="last4"' in login_tsx
 
 
 def test_W8c_phone_screen_has_every_control(tmp_path: Path) -> None:
-    client, _ = make_app(tmp_path)
-    html = client.get("/").text
-    assert 'name="viewport"' in html
+    _client, _ = make_app(tmp_path)
+    layout = read_src("app/layout.tsx")
+    assert "viewport" in layout
+    combined = (
+        read_src("components/LoginForm.tsx")
+        + read_src("components/ChatWindow.tsx")
+        + read_src("components/AppHeader.tsx")
+    )
     for control_id in (
         "customer-id",
         "last4",
@@ -608,10 +632,9 @@ def test_W8c_phone_screen_has_every_control(tmp_path: Path) -> None:
         "new-chat-btn",
         "logout-btn",
     ):
-        assert f'id="{control_id}"' in html
-    css = read_web("styles.css")
+        assert f'id="{control_id}"' in combined
+    css = read_src("app/globals.css")
     assert "overflow-x: hidden" in css
-    assert "375" in css or "600px" in css
     assert "min-width: 0" in css
 
 
@@ -641,5 +664,6 @@ def test_W8d_long_source_wraps_on_a_phone(tmp_path: Path) -> None:
     )
     assert res.status_code == 200
     assert res.json()["sources"] == [URGENT_SOURCE]
-    css = read_web("styles.css")
-    assert "overflow-wrap: anywhere" in css or "overflow-wrap: break-word" in css
+    css = read_src("app/globals.css")
+    assert "overflow-wrap: anywhere" in css
+    assert "wrap-anywhere" in read_src("components/SourcePills.tsx")

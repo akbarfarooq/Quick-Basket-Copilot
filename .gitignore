@@ -18,3 +18,12 @@ logs/
 # Phase 2 (add these lines to your .gitignore)
 db/
 qdrant_data/
+
+# Next.js and Vercel
+web/node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+web/*.tsbuildinfo
+web/.env*.local
+.vercel/

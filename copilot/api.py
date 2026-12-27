@@ -1,9 +1,12 @@
 """Feature 5: the QuickBasket customer backend (A1, A2, A8, A10, A12).
 
-A small FastAPI app around the customer assistant: login with a customer ID and
-the last 4 phone digits, a random session token, chat, my tickets, logout and
-health. Sessions and the rate-limit counters live in the app's memory, so two
-apps never share them.
+A FastAPI app around the customer assistant: login with a customer ID and the
+last 4 phone digits, random bearer session token (only SHA-256 hash stored in
+Neon Postgres), chat, chat history, my tickets, logout, and health.
+
+When DATABASE_URL is set (and no offline test fakes are injected), sessions,
+rate limits, chat threads/messages, LangGraph checkpoints, tickets, refunds,
+and masked audit logs persist in Neon Serverless Postgres.
 """
 
 from __future__ import annotations
@@ -12,7 +15,6 @@ import os
 import re
 import secrets
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +32,20 @@ from copilot.customer_agent import (
     load_customers,
 )
 from copilot.logs import log_event
+from copilot.pg_state import (
+    MemoryChatHistoryStore,
+    MemoryRateLimitStore,
+    MemorySessionStore,
+    PgChatHistoryStore,
+    PgRateLimitStore,
+    PgSessionStore,
+)
 from copilot.store import Store
 from copilot.tickets import detect_handover
 
 WRONG_LOGIN = "Wrong customer ID or digits."
 NOT_LOGGED_IN = "Please log in first."
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
-_WINDOW_SECONDS = 600
-_WRONG_TRIES = 5
 _VALID_ID = re.compile(r"^C-\d+$")
 
 
@@ -73,20 +81,36 @@ def _token_from(authorization: str | None) -> str | None:
     return token.strip()
 
 
+def _default_db_path() -> str | None:
+    """Return a writable SQLite path when Neon Postgres is not used."""
+    configured = os.environ.get("DB_PATH", "").strip()
+    if os.environ.get("VERCEL") and (not configured or not configured.startswith("/")):
+        return "/tmp/quickbasket.db"
+    return configured or None
+
+
 def _default_search() -> Any:
     """The real help search from the settings (Feature 4)."""
     from copilot.config import get_embeddings, get_vector_client
     from copilot.knowledge import HelpSearch
 
     collection = os.environ.get("PINECONE_INDEX", "quickbasket_help").strip()
-    return HelpSearch(get_vector_client(), get_embeddings(), collection=collection)
+    min_score = float(os.environ.get("MIN_SCORE", "0.6"))
+    return HelpSearch(
+        get_vector_client(),
+        get_embeddings(),
+        collection=collection,
+        min_score=min_score,
+    )
 
 
-def _default_desk() -> Any:
-    """The real ticket desk, saved in the database from the settings (T1)."""
+def _default_desk(database_url: str | None = None) -> Any:
+    """The real ticket desk, saved in Neon Postgres or SQLite (T1)."""
     from copilot.tickets import TicketDesk
 
-    return TicketDesk(os.environ.get("DB_PATH", ":memory:"))
+    if database_url:
+        return TicketDesk(database_url=database_url)
+    return TicketDesk(_default_db_path() or ":memory:")
 
 
 def create_app(
@@ -98,20 +122,37 @@ def create_app(
     log_path: str = "logs/copilot.jsonl",
     frontend_origin: str | None = None,
     max_messages: int | None = None,
+    database_url: str | None = None,
 ) -> FastAPI:
     """Build the backend; anything left as None comes from the settings."""
+    is_real_runtime = model is None and store is None and desk is None
+    pg_url = (
+        database_url.strip()
+        if database_url
+        else (os.environ.get("DATABASE_URL", "").strip() if is_real_runtime else "")
+    ) or None
+
     if model is None:
         from copilot.config import get_model
 
         model = get_model()
     if store is None:
-        store = Store(db_path=os.environ.get("DB_PATH", "").strip() or None)
+        store = Store(
+            db_path=None if pg_url else _default_db_path(),
+            database_url=pg_url,
+        )
     if customers is None:
-        customers = load_customers()
+        if pg_url:
+            from copilot.db import load_customers_pg
+
+            customers = load_customers_pg(pg_url) or load_customers()
+        else:
+            customers = load_customers()
     if search is None:
         search = _default_search()
     if desk is None:
-        desk = _default_desk()
+        desk = _default_desk(database_url=pg_url)
+
     origin = (
         frontend_origin
         if frontend_origin is not None
@@ -123,22 +164,36 @@ def create_app(
         else int(os.environ.get("MAX_MESSAGES_PER_10_MIN", "20"))
     )
 
+    checkpointer: Any = None
+    if pg_url:
+        from copilot.db import create_pg_checkpointer
+
+        checkpointer = create_pg_checkpointer(pg_url)
+
     agent = build_customer_agent(
         model=model,
         store=store,
         desk=desk,
         search=search,
         customers=customers,
+        checkpointer=checkpointer,
         log_path=log_path,
     )
-    sessions: dict[str, str] = {}
-    message_times: dict[str, deque[float]] = {}
-    failed_logins: dict[str, deque[float]] = {}
+
+    session_store: Any = PgSessionStore(pg_url) if pg_url else MemorySessionStore()
+    rate_store: Any = (
+        PgRateLimitStore(pg_url, max_messages=limit)
+        if pg_url
+        else MemoryRateLimitStore(max_messages=limit, now_fn=lambda: time.monotonic())
+    )
+    chat_history: Any = (
+        PgChatHistoryStore(pg_url) if pg_url else MemoryChatHistoryStore()
+    )
 
     def customer_of(authorization: str | None = Header(default=None)) -> str:
         """The logged-in customer for this token, or 401 (A2, A10)."""
         token = _token_from(authorization)
-        customer_id = sessions.get(token) if token is not None else None
+        customer_id = session_store.get_customer(token) if token is not None else None
         if customer_id is None:
             raise HTTPException(status_code=401, detail=NOT_LOGGED_IN)
         return customer_id
@@ -156,12 +211,7 @@ def create_app(
 
     def login_lock(customer_id: str) -> None:
         """Refuse a locked ID with 429 after 5 wrong tries in 10 minutes (G16)."""
-        now = time.monotonic()
-        tries = failed_logins.get(customer_id, deque())
-        while tries and now - tries[0] > _WINDOW_SECONDS:
-            tries.popleft()
-        failed_logins[customer_id] = tries
-        if len(tries) >= _WRONG_TRIES:
+        if rate_store.is_login_locked(customer_id):
             raise HTTPException(
                 status_code=429,
                 detail="Too many wrong tries. Please wait 10 minutes and try again.",
@@ -169,12 +219,7 @@ def create_app(
 
     def rate_limit(customer_id: str) -> None:
         """Refuse with 429 over the message limit in 10 minutes (G15, A12-d)."""
-        now = time.monotonic()
-        times = message_times.get(customer_id, deque())
-        while times and now - times[0] > _WINDOW_SECONDS:
-            times.popleft()
-        if len(times) >= limit:
-            message_times[customer_id] = times
+        if not rate_store.allow_message(customer_id):
             log_event(
                 log_path,
                 "rate_limited",
@@ -185,8 +230,6 @@ def create_app(
                 status_code=429,
                 detail="Too many messages. Please wait a few minutes and try again.",
             )
-        times.append(now)
-        message_times[customer_id] = times
 
     app = FastAPI(title="QuickBasket customer assistant")
     if origin:
@@ -209,12 +252,12 @@ def create_app(
         customer_id = _normalize_id(body.customer_id)
         login_lock(customer_id)
         if not check_login(customers, customer_id, body.last4):
-            failed_logins.setdefault(customer_id, deque()).append(time.monotonic())
+            rate_store.record_failed_login(customer_id)
             login_log(customer_id, ok=False)
             raise HTTPException(status_code=401, detail=WRONG_LOGIN)
         token = _new_token()
-        sessions[token] = customer_id
-        failed_logins.pop(customer_id, None)
+        session_store.create(token, customer_id)
+        rate_store.clear_failed_logins(customer_id)
         login_log(customer_id, ok=True)
         return {
             "token": token,
@@ -230,13 +273,17 @@ def create_app(
         """End the session; the token stops working (A2)."""
         token = _token_from(authorization)
         if token is not None:
-            sessions.pop(token, None)
+            session_store.delete(token)
         return {"ok": True}
 
     @app.post("/api/chat")
     def chat(body: ChatBody, customer_id: str = Depends(customer_of)) -> dict[str, Any]:
         """One customer message through the assistant (A8, A9, T4, T9)."""
         rate_limit(customer_id)
+        try:
+            chat_history.assert_owner(customer_id, body.chat_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         reason = detect_handover(body.message)
         result = chat_once(agent, customer_id, body.chat_id, body.message)
         if reason is not None and result["ticket"] is None:
@@ -260,14 +307,41 @@ def create_app(
                 f"{result['reply'].rstrip()} Ticket {ticket['ticket_id']} is "
                 f"{ticket['status']}. Our team replies within 24 hours."
             ).strip()
+        try:
+            chat_history.record_turn(
+                customer_id=customer_id,
+                chat_id=body.chat_id,
+                user_message=body.message,
+                reply=result["reply"],
+                sources=result["sources"],
+                ticket=result["ticket"],
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         return {"chat_id": body.chat_id, **result}
+
+    @app.get("/api/chats")
+    def my_chats(customer_id: str = Depends(customer_of)) -> dict[str, Any]:
+        """List only this customer's recent chat threads."""
+        return {"chats": chat_history.list_chats(customer_id)}
+
+    @app.get("/api/chats/{chat_id}/messages")
+    def chat_messages(
+        chat_id: str, customer_id: str = Depends(customer_of)
+    ) -> dict[str, Any]:
+        """Return saved messages for one thread belonging to this customer."""
+        messages = chat_history.get_messages(customer_id, chat_id)
+        if messages is None:
+            raise HTTPException(status_code=404, detail="Chat not found.")
+        return {"chat_id": chat_id, "messages": messages}
 
     @app.get("/api/tickets")
     def my_tickets(customer_id: str = Depends(customer_of)) -> dict[str, Any]:
         """Only this customer's own tickets (A8, A4-i)."""
         return {"tickets": desk.for_customer(customer_id)}
 
-    if WEB_DIR.is_dir():
+    # Only serve static files if a legacy plain index.html exists off Vercel.
+    if (WEB_DIR / "index.html").is_file() and not os.environ.get("VERCEL"):
         app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 
     return app

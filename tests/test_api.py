@@ -512,6 +512,8 @@ def test_T13b_no_customer_endpoint_for_changes(tmp_path: Path) -> None:
         "/api/login",
         "/api/logout",
         "/api/chat",
+        "/api/chats",
+        "/api/chats/{chat_id}/messages",
         "/api/tickets",
     }
     assert list(paths["/api/tickets"]) == ["get"]
