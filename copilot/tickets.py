@@ -123,23 +123,61 @@ def detect_handover(text: str) -> str | None:
 class TicketDesk:
     """Tickets saved in one SQLite file (or in memory for tests) (T1)."""
 
-    def __init__(self, db_path: str = ":memory:") -> None:
-        """Open the database and make the ticket table if it is missing."""
+    def __init__(
+        self, db_path: str = ":memory:", database_url: str | None = None
+    ) -> None:
+        """Open SQLite or Neon Postgres and ensure desk_tickets exists (T1)."""
         self._db_path = str(db_path)
-        if self._db_path != ":memory:":
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(
-            self._db_path,
-            check_same_thread=False,
-            timeout=10,
-        )
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute(_TABLE)
+        self._database_url = database_url.strip() if database_url else None
+        self._conn: sqlite3.Connection | None = None
+        if not self._database_url:
+            if self._db_path != ":memory:":
+                Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(
+                self._db_path,
+                check_same_thread=False,
+                timeout=10,
+            )
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute(_TABLE)
+            self._conn.commit()
+
+    def _fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        if self._database_url:
+            from copilot.db import connect_pg
+
+            with connect_pg(self._database_url) as conn:
+                rows = conn.execute(sql.replace("?", "%s"), params).fetchall()
+            return [dict(row) for row in rows]
+        assert self._conn is not None
+        return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
+
+    def _fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        if self._database_url:
+            from copilot.db import connect_pg
+
+            with connect_pg(self._database_url) as conn:
+                row = conn.execute(sql.replace("?", "%s"), params).fetchone()
+            return dict(row) if row is not None else None
+        assert self._conn is not None
+        row = self._conn.execute(sql, params).fetchone()
+        return dict(row) if row is not None else None
+
+    def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        if self._database_url:
+            from copilot.db import connect_pg
+
+            with connect_pg(self._database_url) as conn:
+                conn.execute(sql.replace("?", "%s"), params)
+            return
+        assert self._conn is not None
+        self._conn.execute(sql, params)
         self._conn.commit()
 
     def close(self) -> None:
         """Close the database connection."""
-        self._conn.close()
+        if self._conn is not None:
+            self._conn.close()
 
     # ------------------------------------------------------------------
     # Reading and writing one ticket
@@ -147,9 +185,9 @@ class TicketDesk:
 
     def _next_ticket_id(self) -> str:
         """One more than the highest saved number, so a restart continues."""
-        row = self._conn.execute(
+        row = self._fetchone(
             "SELECT MAX(CAST(SUBSTR(ticket_id, 3) AS INTEGER)) AS top FROM desk_tickets"
-        ).fetchone()
+        )
         top = row["top"] if row is not None and row["top"] is not None else 0
         return f"T-{top + 1:04d}"
 
@@ -157,13 +195,12 @@ class TicketDesk:
         self, customer_id: str, order_id: str | None, reason: str
     ) -> dict[str, Any] | None:
         """The T7 active ticket for this order, or for this reason without one."""
-        rows = self._conn.execute(
+        rows = self._fetchall(
             "SELECT * FROM desk_tickets WHERE customer_id = ? "
             "AND status NOT IN ('resolved', 'closed') ORDER BY ticket_id",
             (customer_id,),
-        ).fetchall()
-        for row in rows:
-            ticket = dict(row)
+        )
+        for ticket in rows:
             if order_id is not None and ticket["order_id"] == order_id:
                 return ticket
             if (
@@ -217,7 +254,7 @@ class TicketDesk:
             REASONS[reason], priority if priority is not None else REASONS[reason]
         )
         refund_data = refund or {}
-        self._conn.execute(
+        self._execute(
             "INSERT INTO desk_tickets (ticket_id, customer_id, order_id, category, "
             "priority, status, reason, summary, chat_summary, created_at, updated_at, "
             "staff_reply, internal_note, sku, amount, refund_reason) "
@@ -238,7 +275,6 @@ class TicketDesk:
                 refund_data.get("refund_reason"),
             ),
         )
-        self._conn.commit()
         return {
             "ok": True,
             "ticket_id": ticket_id,
@@ -248,25 +284,23 @@ class TicketDesk:
 
     def get(self, ticket_id: str) -> dict[str, Any] | None:
         """Every field of one ticket, or None (T2)."""
-        row = self._conn.execute(
+        return self._fetchone(
             "SELECT * FROM desk_tickets WHERE ticket_id = ?", (ticket_id,)
-        ).fetchone()
-        return dict(row) if row is not None else None
+        )
 
     def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
         """Only this customer's tickets, with only the T10 fields."""
-        rows = self._conn.execute(
+        rows = self._fetchall(
             "SELECT * FROM desk_tickets WHERE customer_id = ? ORDER BY ticket_id",
             (customer_id,),
-        ).fetchall()
+        )
         return [{field: row[field] for field in CUSTOMER_FIELDS} for row in rows]
 
     def open_tickets(self) -> list[dict[str, Any]]:
         """Tickets not resolved or closed: urgent first, then oldest first (T11)."""
-        rows = self._conn.execute(
+        tickets = self._fetchall(
             "SELECT * FROM desk_tickets WHERE status NOT IN ('resolved', 'closed')"
-        ).fetchall()
-        tickets = [dict(row) for row in rows]
+        )
         tickets.sort(
             key=lambda ticket: (
                 -PRIORITY_ORDER.get(ticket["priority"], 0),
@@ -288,11 +322,10 @@ class TicketDesk:
                 "ok": False,
                 "error": f"A {ticket['status']} ticket cannot become {status}.",
             }
-        self._conn.execute(
+        self._execute(
             "UPDATE desk_tickets SET status = ?, updated_at = ? WHERE ticket_id = ?",
             (status, _now(), ticket_id),
         )
-        self._conn.commit()
         return {"ok": True}
 
     def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
@@ -307,12 +340,11 @@ class TicketDesk:
                 "ok": False,
                 "error": f"A {ticket['status']} ticket cannot get a reply.",
             }
-        self._conn.execute(
+        self._execute(
             "UPDATE desk_tickets SET staff_reply = ?, status = 'waiting_on_customer', "
             "updated_at = ? WHERE ticket_id = ?",
             (mask_pii(text), _now(), ticket_id),
         )
-        self._conn.commit()
         return {"ok": True}
 
     def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
@@ -321,11 +353,10 @@ class TicketDesk:
         if ticket is None:
             return {"ok": False, "error": "Unknown ticket."}
         note = f"{ticket['internal_note']}\n{mask_pii(str(text))}".strip()
-        self._conn.execute(
+        self._execute(
             "UPDATE desk_tickets SET internal_note = ?, updated_at = ? WHERE ticket_id = ?",
             (note, _now(), ticket_id),
         )
-        self._conn.commit()
         return {"ok": True}
 
 

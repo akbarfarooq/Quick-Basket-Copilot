@@ -8,6 +8,7 @@ FastAPI TestClient, and tmp_path. Never calls Gemini, Pinecone, or the network.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -383,8 +384,11 @@ def test_G18a_no_api_keys_in_web_reply_or_logs(tmp_path: Path) -> None:
         re.compile(r"GOOGLE_API_KEY\s*=\s*['\"]?[A-Za-z0-9\-_]{10,}"),
         re.compile(r"PINECONE_API_KEY\s*=\s*['\"]?[A-Za-z0-9\-_]{10,}"),
     ]
-    for path in WEB_DIR.rglob("*"):
-        if path.is_file():
+    ignored_dirs = {"node_modules", ".next", "out"}
+    for root, dirs, files in os.walk(WEB_DIR):
+        dirs[:] = [d for d in dirs if d not in ignored_dirs]
+        for filename in files:
+            path = Path(root) / filename
             content = path.read_text(encoding="utf-8", errors="ignore")
             for pattern in key_patterns:
                 assert not pattern.search(content), f"Possible secret in {path}"

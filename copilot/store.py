@@ -77,8 +77,9 @@ class Store:
         data_dir: str | Path = "data",
         today: str | None = None,
         db_path: str | Path | None = None,
+        database_url: str | None = None,
     ) -> None:
-        """Load the given data; with db_path, load the saved tickets and refunds too."""
+        """Load the given data; with db_path or database_url, persist refunds/tickets."""
         data_path = Path(data_dir)
         self.today: date = date.fromisoformat(today if today is not None else store_today())
         orders: list[dict[str, Any]] = json.loads(
@@ -100,7 +101,10 @@ class Store:
         self._next_refund = 1
         self._next_ticket = 1
         self._db: sqlite3.Connection | None = None
-        if db_path is not None:
+        self._database_url: str | None = database_url.strip() if database_url else None
+        if self._database_url:
+            self._load_saved_pg()
+        elif db_path is not None:
             path = str(db_path)
             if path != ":memory:":
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +130,31 @@ class Store:
             )
             self._db.commit()
             self._load_saved()
+
+    def _load_saved_pg(self) -> None:
+        """Load saved refunds and Phase 1 tickets from Neon Postgres."""
+        if not self._database_url:
+            return
+        from copilot.db import connect_pg
+
+        with connect_pg(self._database_url) as conn:
+            for row in conn.execute(
+                "SELECT refund_id, order_id, sku, reason, amount "
+                "FROM refunds ORDER BY refund_id"
+            ).fetchall():
+                refund = dict(row)
+                self._refunds.append(refund)
+                self._refunded_lines.add((refund["order_id"], refund["sku"]))
+                number = int(str(refund["refund_id"]).split("-")[-1])
+                self._next_refund = max(self._next_refund, number + 1)
+            for row in conn.execute(
+                "SELECT ticket_id, summary, category, priority, order_id "
+                "FROM phase1_tickets ORDER BY ticket_id"
+            ).fetchall():
+                ticket = dict(row)
+                self._tickets.append(ticket)
+                number = int(str(ticket["ticket_id"]).split("-")[-1])
+                self._next_ticket = max(self._next_ticket, number + 1)
 
     def _load_saved(self) -> None:
         """Load the saved refunds and Phase 1 tickets, and the next numbers (X3)."""
@@ -254,7 +283,23 @@ class Store:
                 "amount": line["line_total"],
             }
         )
-        if self._db is not None:
+        stored_reason = _normalize_reason(reason) or reason
+        if self._database_url:
+            from copilot.db import connect_pg
+
+            with connect_pg(self._database_url) as conn:
+                conn.execute(
+                    "INSERT INTO refunds (refund_id, order_id, sku, reason, amount) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (
+                        refund_id,
+                        order["order_id"],
+                        line["sku"],
+                        stored_reason,
+                        line["line_total"],
+                    ),
+                )
+        elif self._db is not None:
             self._db.execute(
                 "INSERT INTO refunds (refund_id, order_id, sku, reason, amount) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -262,7 +307,7 @@ class Store:
                     refund_id,
                     order["order_id"],
                     line["sku"],
-                    _normalize_reason(reason) or reason,
+                    stored_reason,
                     line["line_total"],
                 ),
             )
@@ -299,7 +344,16 @@ class Store:
                 "order_id": canonical_order,
             }
         )
-        if self._db is not None:
+        if self._database_url:
+            from copilot.db import connect_pg
+
+            with connect_pg(self._database_url) as conn:
+                conn.execute(
+                    "INSERT INTO phase1_tickets (ticket_id, summary, category, priority, "
+                    "order_id) VALUES (%s, %s, %s, %s, %s)",
+                    (ticket_id, summary, category, priority, canonical_order),
+                )
+        elif self._db is not None:
             self._db.execute(
                 "INSERT INTO phase1_tickets (ticket_id, summary, category, priority, "
                 "order_id) VALUES (?, ?, ?, ?, ?)",

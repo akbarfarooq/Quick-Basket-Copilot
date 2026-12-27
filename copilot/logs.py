@@ -72,10 +72,22 @@ def log_event(
         else:
             entry[key] = _mask_value(value)
 
+    line = json.dumps(entry, ensure_ascii=False)
+    if os.environ.get("VERCEL"):
+        print(line, flush=True)
     log_path = Path(path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        # On read-only serverless filesystems stdout logging is authoritative.
+        pass
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if database_url and (os.environ.get("VERCEL") or os.environ.get("LOG_TO_DB") == "1"):
+        from copilot.pg_state import write_pg_log
+
+        write_pg_log(database_url, entry)
     return entry
 
 
