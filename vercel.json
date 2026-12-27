@@ -7,13 +7,13 @@
     },
     "backend": {
       "root": ".",
-      "entrypoint": "main:app"
-    }
-  },
-  "functions": {
-    "main.py": {
-      "maxDuration": 60,
-      "excludeFiles": "{web/**,tests/**,evals/**,specs/**,logs/**,db/**,.venv/**,.github/**}"
+      "entrypoint": "main:app",
+      "functions": {
+        "main.py": {
+          "maxDuration": 60,
+          "excludeFiles": "{web/**,tests/**,evals/**,specs/**,logs/**,db/**,.venv/**,.github/**}"
+        }
+      }
     }
   },
   "rewrites": [
