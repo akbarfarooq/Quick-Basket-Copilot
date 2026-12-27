@@ -178,9 +178,27 @@ def handover_ticket(
     ticket_summary = (
         " ".join(str(summary).split())[:200] or text[:200] or "Customer needs help"
     )
+    order = order_id
+    if order is not None and customers is not None and not _owns(customers, customer_id, order):
+        order = None
+
+    # Reuse an existing active ticket without wasting an extra model triage call.
+    active_finder = getattr(desk, "_active_ticket", None)
+    if callable(active_finder):
+        existing = active_finder(customer_id, order, reason)
+        if existing is not None:
+            return desk.create(
+                customer_id,
+                reason,
+                ticket_summary,
+                category=existing.get("category", "other"),
+                priority=existing.get("priority"),
+                order_id=order,
+                chat_summary=text,
+            )
+
     category = "other"
     priority: str | None = None
-    order = order_id
     try:
         triage = triage_message(text, model)
         category = triage.category
